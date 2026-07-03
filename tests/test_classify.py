@@ -76,6 +76,25 @@ def test_slots_boundary_is_min_inclusive_max_exclusive():
     assert "peak" not in slots_for({"energy": 0.65, "bpm": 132}, RULES)
 
 
+def test_slots_or_condition_sets():
+    rules = {
+        "genre_buckets": {},
+        "dj_slots": {
+            "peak": [
+                {"peak_time": [0.7, 1.01]},                # Musicae 점수 기반
+                {"energy": [0.65, 1.01], "bpm": [118, 132]},  # 수치 폴백
+            ],
+            "empty": [{}],  # 빈 세트는 매치되면 안 됨
+        },
+    }
+    # 점수만 있는 곡 — 첫 세트로 매치
+    assert slots_for({"peak_time": 0.8, "energy": None, "bpm": None}, rules) == ["peak"]
+    # 점수 없는 곡 — 폴백 세트로 매치
+    assert slots_for({"peak_time": None, "energy": 0.7, "bpm": 125}, rules) == ["peak"]
+    # 둘 다 불만족
+    assert slots_for({"peak_time": 0.3, "energy": 0.3, "bpm": 100}, rules) == []
+
+
 # ---- 엔드투엔드 ----
 
 def test_classify_all_writes_track_class(tmp_path):

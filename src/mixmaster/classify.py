@@ -50,17 +50,25 @@ def bucket_for(tags: list[str], rules: dict) -> str:
 
 
 def slots_for(track: dict, rules: dict) -> list[str]:
-    """수치 조건을 전부 만족하는 슬롯 목록. 조건 축이 결측이면 불만족."""
+    """슬롯 판정. 슬롯 값은 조건 세트 하나(dict) 또는 목록(list of dict) —
+    목록이면 세트 중 하나만 전부 만족해도 매치(OR). 하이브리드 구성:
+    Musicae 점수 축(peak_time 등) 세트 + 수치 범위 폴백 세트를 나란히 두면
+    점수 있는 곡은 점수로, 없는 곡은 범위로 판정된다.
+    조건 축이 결측인 세트는 불만족."""
     matched = []
-    for slot, conditions in rules["dj_slots"].items():
-        ok = True
-        for axis, bounds in (conditions or {}).items():
-            value = track.get(axis)
-            if value is None or not (bounds[0] <= value < bounds[1]):
-                ok = False
+    for slot, spec in rules["dj_slots"].items():
+        condition_sets = spec if isinstance(spec, list) else [spec]
+        for conditions in condition_sets:
+            if not conditions:
+                continue  # 빈 세트가 모든 곡에 매치되는 것 방지
+            ok = all(
+                track.get(axis) is not None
+                and bounds[0] <= track[axis] < bounds[1]
+                for axis, bounds in conditions.items()
+            )
+            if ok:
+                matched.append(slot)
                 break
-        if ok:
-            matched.append(slot)
     return matched
 
 

@@ -1,11 +1,15 @@
 # 분류 규칙 — 자유롭게 수정 후 `uv run mixmaster classify` 재실행 (멱등).
 #
-# genre_buckets: 태그(아티스트 Last.fm 태그 + FreqBlog genre)에 키워드가
-#   부분 문자열로 매치되는 첫 버킷으로 분류. **위에서부터 우선순위**라
-#   구체적인 버킷(k, garage)을 넓은 버킷(pop, electronic)보다 위에 둘 것.
-# dj_slots: 수치 축의 [이상, 미만) 범위. 한 곡이 여러 슬롯에 들어갈 수
-#   있고, 조건 축이 결측(energy null 등)이면 그 슬롯에서 제외됨.
-#   축: energy/valence/danceability (0~1), bpm.
+# genre_buckets: 곡 태그 풀(Musicae 곡 장르 → 아티스트 Last.fm 태그 +
+#   FreqBlog genre 폴백)에 키워드가 **단어 경계**로 매치되는 첫 버킷.
+#   **위에서부터 우선순위** — 구체적 버킷을 넓은 버킷보다 위에 둘 것.
+#
+# dj_slots: 슬롯마다 조건 세트 목록 — 세트 중 **하나만** 전부 만족하면
+#   매치(OR). 첫 세트는 Musicae DJ 점수 기반(있는 곡 688+), 둘째 세트는
+#   수치 범위 폴백(FreqBlog만 있는 곡). 범위는 [이상, 미만).
+#   사용 가능한 축: energy/valence/danceability (0~1), bpm,
+#   그리고 Musicae 점수: peak_time, warmup, dance_floor, hype, groove,
+#   chill, aggressive, blendability, vocal_risk.
 
 genre_buckets:
   garage:     [uk garage, garage, bassline, 2-step, speed garage]
@@ -20,8 +24,17 @@ genre_buckets:
   pop:        [pop, synthpop, dance, electronic]   # 가장 넓은 그물 — 맨 뒤
 
 dj_slots:
-  opener:     { energy: [0.0, 0.45], bpm: [60, 118] }
-  warmup:     { energy: [0.40, 0.65], bpm: [110, 124] }
-  peak:       { energy: [0.65, 1.01], bpm: [118, 132], danceability: [0.60, 1.01] }
-  afterhours: { energy: [0.45, 0.75], valence: [0.0, 0.45], bpm: [115, 126] }
-  closer:     { energy: [0.0, 0.55], valence: [0.50, 1.01] }
+  opener:
+    - { warmup: [0.50, 1.01], energy: [0.0, 0.50] }   # 점수 기반
+    - { energy: [0.0, 0.45], bpm: [60, 118] }          # 수치 폴백
+  warmup:
+    - { warmup: [0.55, 1.01] }
+    - { energy: [0.40, 0.65], bpm: [110, 124] }
+  peak:
+    - { peak_time: [0.70, 1.01] }
+    - { energy: [0.65, 1.01], bpm: [118, 132], danceability: [0.60, 1.01] }
+  afterhours:
+    - { energy: [0.45, 0.75], valence: [0.0, 0.45], bpm: [115, 126] }
+  closer:
+    - { chill: [0.50, 1.01] }
+    - { energy: [0.0, 0.55], valence: [0.50, 1.01] }
