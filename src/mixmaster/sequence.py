@@ -42,7 +42,7 @@ class SeqTrack:
     id: str
     name: str
     artist: str
-    bucket: str
+    buckets: list[str]  # 복수 허용 (첫 항목 = 대표), 상위+하위 장르 공존
     slots: list[str]
     bpm: float
     camelot: str
@@ -62,6 +62,13 @@ class SeqTrack:
         return self.camelot[-1]
 
 
+def _bpm_in_profile(bpm: float, ranges: list[list[float]]) -> bool:
+    """장르 프로파일 BPM 판정 — half/double(87≈174)도 인정."""
+    return any(
+        lo <= v < hi for lo, hi in ranges for v in (bpm, bpm * 2, bpm / 2)
+    )
+
+
 def build_pool(
     rows: list[dict],
     rules: dict,
@@ -69,10 +76,15 @@ def build_pool(
     slots: list[str] | None = None,
     buckets: list[str] | None = None,
 ) -> list[SeqTrack]:
-    """DB 행 → 필터링된 시퀀싱 풀. slots/buckets가 None이면 YAML 값 사용."""
+    """DB 행 → 필터링된 시퀀싱 풀. slots/buckets가 None이면 YAML 값 사용.
+
+    버킷을 지정하면 genre_profiles의 해당 버킷 BPM 범위(합집합)도 적용 —
+    'dnb 셋인데 100bpm이 섞이는' 문제를 풀 단계에서 차단한다."""
     slots = slots if slots is not None else rules["pool"].get("slots") or []
     buckets = buckets if buckets is not None else rules["pool"].get("buckets") or []
     require_axes = rules["pool"].get("require_mixing_axes", True)
+    profiles = rules.get("genre_profiles") or {}
+    bpm_ranges = [profiles[b] for b in buckets if b in profiles]
     pool = []
     for r in rows:
         if r["bpm"] is None or r["energy"] is None or not r["camelot"] \
@@ -82,7 +94,13 @@ def build_pool(
         track_slots = json.loads(r["dj_slots"])
         if slots and not set(slots) & set(track_slots):
             continue
-        if buckets and r["genre_bucket"] not in buckets:
+        raw_bucket = r["genre_bucket"]
+        # 복수 버킷은 JSON 배열, 재분류 전 옛 데이터는 평문 문자열
+        track_buckets = (json.loads(raw_bucket)
+                         if raw_bucket.startswith("[") else [raw_bucket])
+        if buckets and not set(buckets) & set(track_buckets):
+            continue
+        if bpm_ranges and not _bpm_in_profile(r["bpm"], bpm_ranges):
             continue
         key_conf = None
         if r["freqblog_raw"]:
@@ -96,7 +114,7 @@ def build_pool(
             genres = frozenset()
         pool.append(SeqTrack(
             id=r["spotify_id"], name=r["name"], artist=r["artist"] or "?",
-            bucket=r["genre_bucket"], slots=track_slots,
+            buckets=track_buckets, slots=track_slots,
             bpm=r["bpm"], camelot=r["camelot"], energy=r["energy"],
             duration_ms=r["duration_ms"] or 240_000,
             key_confidence=key_conf,
@@ -183,10 +201,11 @@ def transition_cost(a: SeqTrack, b: SeqTrack, rules: dict) -> float | None:
     ) else 0.0
 
     aff = rules["bucket_affinity"]
-    if a.bucket == b.bucket:
+    a_set, b_set = set(a.buckets), set(b.buckets)
+    if a_set & b_set:  # 상위 버킷 공유(둘 다 house 등)면 무비용
         bucket_pen = 0.0
-    elif b.bucket in aff["groups"].get(a.bucket, []) \
-            or a.bucket in aff["groups"].get(b.bucket, []):
+    elif any(y in aff["groups"].get(x, ()) for x in a_set for y in b_set) \
+            or any(x in aff["groups"].get(y, ()) for x in a_set for y in b_set):
         bucket_pen = aff["adjacent_penalty"]
     else:
         bucket_pen = aff["other_penalty"]
@@ -304,6 +323,11 @@ def sequence_tracks(
                 tc = transition_cost(last, t, rules)
                 if tc is None:
                     continue
+                # 품질 바닥선: 이 비용을 넘는 전이로 억지로 채우느니
+                # 미완성으로 끝낸다 (사용자 결정 — dnb 풀 소진 사례)
+                floor = cons.get("max_transition_cost")
+                if floor and tc > floor:
+                    continue
                 c = tc + position_cost(t, pos, n, curve_points, w) + jit()
                 if cons["max_same_key_run"] and t.camelot == last.camelot \
                         and key_run >= cons["max_same_key_run"]:
@@ -355,7 +379,7 @@ def render_report(seq: list[SeqTrack], rules: dict) -> str:
                 warn = " ⚠BPM"
             move = (f"{prev.camelot}→{t.camelot} {name}({score:.2f}) "
                     f"Δbpm {pct:.1f}%{warn}")
-        genres = ",".join(sorted(t.genres)[:2]) or t.bucket
+        genres = ",".join(sorted(t.genres)[:2]) or t.buckets[0]
         lines.append(
             f"{pos:>2}. [{t.camelot:>3} {t.bpm:5.1f} E{t.energy:.2f}] "
             f"{t.name[:34]:36} {t.artist[:14]:14} {genres[:24]:26} {move}"
@@ -435,8 +459,12 @@ def describe_set(result: dict, *, slots, buckets, seed) -> str:
     """플레이리스트 설명란 — 생성 조건 자동 기록 (Spotify 최대 300자)."""
     seq = result["tracks"]
     total_min = sum(t.duration_ms for t in seq) // 60_000
+    requested = result.get("requested")
+    incomplete = requested is not None and len(seq) < requested
     parts = [
         f"mixmaster 생성 · 곡선 {result['curve']} · {len(seq)}곡 {total_min}분",
+        f"⚠미완성 {len(seq)}/{requested}곡 — 품질 기준 미달로 조기 종료"
+        if incomplete else None,
         f"슬롯 {','.join(slots)}" if slots else None,
         f"버킷 {','.join(buckets)}" if buckets else None,
         f"seed {seed}" if seed is not None else None,
@@ -445,8 +473,13 @@ def describe_set(result: dict, *, slots, buckets, seed) -> str:
 
 
 def publish_set(client, tracks: list[SeqTrack], name: str, description: str) -> dict:
-    """시퀀싱 결과를 비공개 플레이리스트로 생성. 반환: 생성된 플레이리스트."""
+    """시퀀싱 결과를 플레이리스트로 생성. 반환: 생성된 플레이리스트.
+
+    비공개가 원칙 — 생성 시 public=False로 보내도 공개로 만들어지는
+    Spotify 동작이 보고돼서(사용자 실측), 생성 직후 상세 변경으로
+    비공개를 한 번 더 강제한다."""
     playlist = client.create_playlist(name, description=description)
+    client.change_playlist_details(playlist["id"], public=False)
     client.add_playlist_items(
         playlist["id"], [f"spotify:track:{t.id}" for t in tracks]
     )

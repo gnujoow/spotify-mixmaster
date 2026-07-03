@@ -49,19 +49,57 @@ constraints:
   max_boost_moves: 4        # +2/+7 합산 셋당 상한
   max_same_key_run: 0       # 같은 키 연속 상한 (0 = 제한 없음)
   vocal_risk_threshold: 0.6 # 인접 두 곡 모두 초과 시 보컬 겹침 페널티
+  max_transition_cost: 0.9  # 품질 바닥선 — 넘는 전이로 채우느니 미완성 종료
+                            # (0/미설정 = 무제한. 미완성은 리포트·설명란에 표시)
 
-bucket_affinity:            # 인접(호환) 버킷 — 그룹 밖 전환은 페널티
+genre_profiles:
+  # --bucket 요청 시 풀에 적용되는 버킷별 BPM 범위 [이상, 미만).
+  # half/double 인정 (87 하프타임 dnb는 174로 취급). 값은 관례 기반 제안.
+  dnb:                [160, 184]
+  uk_garage_bassline: [126, 142]
+  house:              [115, 132]
+  deep_house:         [115, 126]
+  tech_house:         [120, 134]
+  techno_peak:        [125, 152]
+  hard_techno:        [140, 170]
+  dubstep:            [136, 148]
+  trance:             [130, 145]
+  psy_trance:         [138, 150]
+  nu_disco_disco:     [100, 130]
+  hiphop:             [70, 110]
+
+bucket_affinity:
+  # 인접(호환) 버킷 — 그룹 밖 전환은 페널티. 복수 버킷이라 같은 상위
+  # 버킷(house 등)을 공유하면 자동 무비용 — 여기엔 패밀리 간 다리만.
+  # 한쪽 방향만 적으면 됨 (코드가 양방향으로 확인).
   groups:
-    house:      [garage, disco_funk, techno_etc]
-    garage:     [house, techno_etc]
-    disco_funk: [house, soul_rnb, jazz, pop]
-    soul_rnb:   [disco_funk, hiphop, jazz]
-    hiphop:     [soul_rnb, k]
-    jazz:       [soul_rnb, disco_funk]
-    k:          [pop, hiphop]
-    pop:        [k, disco_funk, band]
-    band:       [pop]
-    techno_etc: [house, garage]
+    house:              [uk_garage_bassline, nu_disco_disco, indie_dance, electro]
+    tech_house:         [techno_peak, minimal_deep_tech]
+    deep_house:         [organic_house_downtempo, minimal_deep_tech, melodic_house_techno]
+    melodic_house_techno: [techno_peak, techno_deep, trance]
+    afro_house:         [amapiano, african, organic_house_downtempo]
+    bass_house:         [uk_garage_bassline, bass_club, mainstage]
+    progressive_house:  [trance, mainstage]
+    techno_peak:        [techno_deep, hard_techno, electro, minimal_deep_tech]
+    techno_deep:        [electronica, minimal_deep_tech]
+    hard_techno:        [hard_dance]
+    trance:             [psy_trance, mainstage]
+    mainstage:          [dance_electro_pop]
+    uk_garage_bassline: [dnb, breaks_uk_bass, deep_dubstep_grime, bass_club, caribbean]
+    dnb:                [breaks_uk_bass, dubstep]
+    dubstep:            [deep_dubstep_grime, trap_wave, bass_club]
+    breaks_uk_bass:     [electro, bass_club]
+    bass_club:          [trap_wave, hiphop]
+    nu_disco_disco:     [rnb, jazz, funky_house, indie_dance]
+    indie_dance:        [electro, dance_electro_pop, band, electronica]
+    electronica:        [organic_house_downtempo]
+    rnb:                [hiphop, jazz, pop]
+    hiphop:             [trap_wave, k]
+    k:                  [pop, dance_electro_pop]
+    latin:              [caribbean, african, pop]
+    african:            [caribbean]
+    dance_electro_pop:  [pop]
+    band:               [pop]
   adjacent_penalty: 0.15    # 인접 버킷 전환
   other_penalty: 0.60       # 그 외 전환 (etc 포함)
 

@@ -58,6 +58,23 @@ def test_bucket_priority_specific_over_broad():
     assert bucket_for(["dance", "uk garage"], RULES) == "garage"
 
 
+def test_buckets_for_returns_parent_and_child():
+    # 복수 버킷: 'jackin house'류 하위 장르는 상위(house)와 동시 매치
+    from mixmaster.classify import buckets_for
+
+    rules = {
+        "genre_buckets": {
+            "jackin_house": ["jackin house"],
+            "house": ["house"],
+            "pop": ["pop"],
+        },
+        "dj_slots": {},
+    }
+    assert buckets_for(["jackin house"], rules) == ["jackin_house", "house"]
+    assert buckets_for(["synthpop"], rules) == []  # 단어 경계 — pop 미매치
+    assert buckets_for([], rules) == []
+
+
 # ---- DJ 슬롯 ----
 
 def test_slots_range_match_and_multi_slot():
@@ -118,11 +135,13 @@ def test_classify_all_writes_track_class(tmp_path):
 
     result = classify_all(db, rules_path)
     assert result["total"] == 1
-    assert result["buckets"] == {"house": 1}  # 아티스트 태그가 genre보다 구체적
+    # 복수 버킷: 태그 'deep house'는 house, FreqBlog genre 'dance'는 pop —
+    # 동시에 매치되며 순서(YAML 우선순위)가 유지된다
+    assert result["buckets"] == {"house": 1, "pop": 1}
     assert result["slots"] == {"peak": 1}
 
     row = db.conn.execute("SELECT * FROM track_class WHERE track_id='t1'").fetchone()
-    assert row["genre_bucket"] == "house"
+    assert json.loads(row["genre_bucket"]) == ["house", "pop"]
     assert "peak" in json.loads(row["dj_slots"])
 
     # 멱등: 재실행해도 1행 유지

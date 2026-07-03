@@ -4,6 +4,12 @@
 #   FreqBlog genre 폴백)에 키워드가 **단어 경계**로 매치되는 첫 버킷.
 #   **위에서부터 우선순위** — 구체적 버킷을 넓은 버킷보다 위에 둘 것.
 #
+# 2026-07-04: Beatport 스토어 장르 카테고리 전체로 재구성 (사용자 요청).
+#   전반부 = Beatport 일렉트로닉 장르 (세부 → 포괄 순),
+#   후반부 = Beatport Open-Format(hiphop/rnb/latin/caribbean/african/pop)
+#   + 라이브러리 유지용 비-Beatport 버킷 (k, jazz, band).
+#   버킷 이름을 바꾸면 config/sequence.yaml의 bucket_affinity도 맞출 것.
+#
 # dj_slots: 슬롯마다 조건 세트 목록 — 세트 중 **하나만** 전부 만족하면
 #   매치(OR). 첫 세트는 Musicae DJ 점수 기반(있는 곡 688+), 둘째 세트는
 #   수치 범위 폴백(FreqBlog만 있는 곡). 범위는 [이상, 미만).
@@ -12,16 +18,51 @@
 #   chill, aggressive, blendability, vocal_risk.
 
 genre_buckets:
-  garage:     [uk garage, garage, bassline, 2-step, speed garage]
-  house:      [house, deep house, tech house, disco house, funky house, jackin, filter house, french house, organic house, afro house]
-  disco_funk: [disco, nu-disco, nu disco, funk, boogie, city pop, citypop]
-  k:          [k-pop, kpop, k-indie, korean, k-r&b, k-rap, khiphop]
-  soul_rnb:   [soul, r&b, rnb, neo-soul, neo soul, motown, quiet storm]
-  hiphop:     [hip hop, hip-hop, rap, boom bap, trap, g-funk]
-  jazz:       [jazz, bossa, swing, fusion]
-  techno_etc: [techno, trance, breakbeat, drum and bass, dnb, dubstep, electro, idm, ambient, downtempo]
-  band:       [rock, indie rock, punk, metal, shoegaze, grunge, emo]
-  pop:        [pop, synthpop, dance, electronic]   # 가장 넓은 그물 — 맨 뒤
+  # ---- 하우스 계열 (세부 먼저) ----
+  amapiano:            [amapiano]
+  afro_house:          [afro house, afro tech, 3 step, 3-step]
+  organic_house_downtempo: [organic house, downtempo]
+  jackin_house:        [jackin house, jackin' house, jackin]
+  funky_house:         [funky house, french house, filter house, disco house, groove house]
+  bass_house:          [bass house, slap house, stutter house, future house, brazilian bass]
+  deep_house:          [deep house, lo-fi house, lofi house]
+  tech_house:          [tech house, deep tech house]
+  progressive_house:   [progressive house, prog house]
+  melodic_house_techno: [melodic house, melodic techno]
+  mainstage:           [big room, mainstage, festival edm]
+  # ---- 테크노/트랜스 계열 ----
+  hard_techno:         [hard techno, schranz, industrial techno]
+  techno_peak:         [peak time techno, driving techno, techno]   # techno = 대표 버킷
+  techno_deep:         [raw techno, deep techno, hypnotic techno, dub techno, minimal techno, detroit techno]
+  minimal_deep_tech:   [deep tech, minimal house, minimal]
+  psy_trance:          [psytrance, psy-trance, psy trance, goa]
+  trance:              [trance, uplifting trance, vocal trance]
+  # ---- 베이스/브레이크 계열 ----
+  uk_garage_bassline:  [uk garage, garage, bassline, 2-step, 2 step, speed garage, uk funky]
+  dnb:                 [drum and bass, dnb, liquid funk, liquid dnb, neurofunk, jungle, jump up, drumstep, rollers]
+  deep_dubstep_grime:  [grime, deep dubstep, "140"]
+  dubstep:             [dubstep, brostep, riddim, deathstep, melodic dubstep]
+  breaks_uk_bass:      [breakbeat, breaks, uk bass, ghetto tech, ghettotech, big beat, nu skool breaks]
+  bass_club:           [bass music, jersey club, baile funk, juke, footwork, club]
+  # ---- 기타 일렉트로닉 ----
+  electro:             [electro, detroit electro, electro funk]
+  hard_dance:          [hardcore, hardstyle, gabber, happy hardcore, hard dance, rawstyle, neo rave]
+  indie_dance:         [indie dance, nu rave, indietronica]
+  electronica:         [electronica, idm, ambient, leftfield, glitch, trip hop, trip-hop]
+  nu_disco_disco:      [nu-disco, nu disco, disco, boogie, funk, city pop, citypop]
+  house:               [house]   # 하우스 포괄 그물 — 세부 하우스 뒤에
+  # ---- Open-Format + 라이브러리 유지 버킷 ----
+  k:                   [k-pop, kpop, k-indie, korean, k-r&b, k-rap, khiphop]
+  hiphop:              [hip hop, hip-hop, rap, boom bap, trap, g-funk]
+  rnb:                 [r&b, rnb, soul, neo-soul, neo soul, motown, quiet storm]
+  latin:               [latin, reggaeton, salsa, cumbia, bachata]
+  caribbean:           [dancehall, reggae, soca, dub, ragga]
+  african:             [afrobeats, afrobeat, highlife]
+  trap_wave:           [future bass, wave, hybrid trap]
+  jazz:                [jazz, bossa, swing, fusion]
+  band:                [rock, indie rock, punk, metal, shoegaze, grunge, emo]
+  dance_electro_pop:   [electropop, electro pop, dance pop, synthpop, synth-pop]
+  pop:                 [pop, dance, electronic]   # 가장 넓은 그물 — 맨 뒤
 
 dj_slots:
   opener:

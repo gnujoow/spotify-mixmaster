@@ -63,8 +63,9 @@ def track(id="t", camelot="8A", bpm=120.0, energy=0.7, artist="a",
         genres=frozenset(),
     )
     defaults.update(kw)
+    buckets = defaults.pop("buckets", [bucket])
     return SeqTrack(id=id, camelot=camelot, bpm=bpm, energy=energy,
-                    artist=artist, bucket=bucket, **defaults)
+                    artist=artist, buckets=buckets, **defaults)
 
 
 # ---- Camelot 이동 ----
@@ -166,6 +167,17 @@ def test_bucket_affinity_tiers():
     assert same < adjacent < other
     assert adjacent - same == pytest.approx(0.1)
     assert other - same == pytest.approx(0.35)
+
+
+def test_shared_parent_bucket_costs_nothing():
+    # 복수 버킷: jackin_house와 deep_house가 상위 house를 공유하면 무비용
+    a = track(buckets=["jackin_house", "house"])
+    b = track(id="b", buckets=["deep_house", "house"])
+    c = track(id="c", buckets=["jazz"])
+    assert transition_cost(a, b, RULES) < transition_cost(a, c, RULES)
+    assert transition_cost(a, b, RULES) == transition_cost(
+        track(bucket="house"), track(id="h2", bucket="house"), RULES
+    )
 
 
 # ---- 곡 단위 장르 ----
@@ -327,6 +339,48 @@ def test_build_pool_filters_and_parses_confidence():
     assert pool[0].vocal_risk == 0.7
 
 
+def test_build_pool_multi_bucket_json_and_plain_compat():
+    rows = [
+        _row("multi", genre_bucket='["jackin_house", "house"]'),
+        _row("plain", genre_bucket="house"),   # 재분류 전 옛 형식
+        _row("other", genre_bucket='["jazz"]'),
+    ]
+    pool = build_pool(rows, RULES, buckets=["house"])
+    assert [t.id for t in pool] == ["multi", "plain"]
+    assert pool[0].buckets == ["jackin_house", "house"]
+
+
+def test_genre_profile_bpm_filter_with_half_double():
+    rules = {**RULES, "genre_profiles": {"dnb": [160, 184]}}
+    rows = [
+        _row("fit", genre_bucket='["dnb"]', bpm=174.0),
+        _row("halftime", genre_bucket='["dnb"]', bpm=87.0),   # 87*2=174 인정
+        _row("stray", genre_bucket='["dnb"]', bpm=100.0),     # 잘림
+        _row("nofilter", genre_bucket='["house"]', bpm=100.0),
+    ]
+    pool = build_pool(rows, rules, buckets=["dnb"])
+    assert [t.id for t in pool] == ["fit", "halftime"]
+    # 프로파일 없는 버킷 요청은 BPM 필터 미적용
+    assert [t.id for t in build_pool(rows, rules, buckets=["house"])] == ["nofilter"]
+
+
+def test_quality_floor_stops_instead_of_padding():
+    # dnb 5곡 + 이질 장르(비호환 버킷·장르) 5곡 — 바닥선이 있으면
+    # 이질 곡으로 채우지 않고 미완성으로 끝난다
+    dnb = [track(id=f"d{i}", camelot=f"{i + 1}A", bpm=174, artist=f"a{i}",
+                 buckets=["dnb"], genres=frozenset({"drum and bass"}))
+           for i in range(5)]
+    stray = [track(id=f"s{i}", camelot=f"{i + 1}A", bpm=174, artist=f"b{i}",
+                   buckets=["jazz"], genres=frozenset({"swing"}))
+             for i in range(5)]
+    rules = {**RULES,
+             "constraints": {**RULES["constraints"], "max_transition_cost": 0.5}}
+    seq = sequence_tracks(dnb + stray, 10, rules, RULES["curves"]["flat"],
+                          seed_track_id="d0", rng=random.Random(1))
+    assert {t.id for t in seq} <= {t.id for t in dnb}
+    assert len(seq) < 10
+
+
 def test_load_rules_validates_sections(tmp_path):
     p = tmp_path / "seq.yaml"
     p.write_text(yaml.dump({"set": {}}))
@@ -384,10 +438,14 @@ class _FakeClient:
     def __init__(self):
         self.created = None
         self.added = []
+        self.details = []
 
     def create_playlist(self, name, description="", public=False):
         self.created = (name, description, public)
         return {"id": "pl1", "external_urls": {"spotify": "https://x/pl1"}}
+
+    def change_playlist_details(self, playlist_id, **fields):
+        self.details.append((playlist_id, fields))
 
     def add_playlist_items(self, playlist_id, uris):
         self.added.append((playlist_id, uris))
@@ -400,6 +458,8 @@ def test_publish_set_creates_private_playlist_in_order():
     client = _FakeClient()
     playlist = publish_set(client, tracks, "Friday Peak", "설명")
     assert client.created == ("Friday Peak", "설명", False)
+    # 생성 시 public=False가 무시되는 사례 대응 — 비공개를 한 번 더 강제
+    assert client.details == [("pl1", {"public": False})]
     assert client.added == [
         ("pl1", ["spotify:track:aaa", "spotify:track:bbb", "spotify:track:ccc"])
     ]

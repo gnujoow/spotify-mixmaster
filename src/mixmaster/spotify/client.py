@@ -170,6 +170,11 @@ class SpotifyClient:
                 json={"uris": uris[i : i + PLAYLIST_ADD_BATCH]},
             )
 
+    def change_playlist_details(self, playlist_id: str, **fields) -> None:
+        """플레이리스트 상세 변경 (name/description/public). 생성 시
+        public=False가 무시되는 사례가 있어 비공개 강제에 사용."""
+        self._request("PUT", f"/playlists/{playlist_id}", json=fields)
+
     def iter_playlist_items(self, playlist_id: str) -> Iterator[dict]:
         """플레이리스트 아이템 페이지 순회 (limit+offset, /me/tracks와 동일 패턴)."""
         offset = 0
