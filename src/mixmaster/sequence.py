@@ -52,6 +52,7 @@ class SeqTrack:
     vocal_risk: float | None
     blendability: float | None
     genres: frozenset[str]  # 곡 단위 세부 장르 (Musicae, 폴백 FreqBlog 단일)
+    year: int | None = None  # 출시연도 — 두 소스 중 이른 값, 컴필은 불신
 
     @property
     def cam_num(self) -> int:
@@ -60,6 +61,25 @@ class SeqTrack:
     @property
     def cam_letter(self) -> str:
         return self.camelot[-1]
+
+
+def _parse_year(date_str) -> int | None:
+    if isinstance(date_str, str) and len(date_str) >= 4 and date_str[:4].isdigit():
+        return int(date_str[:4])
+    return None
+
+
+def _release_year(freqblog_raw: dict | None, musicae_raw: dict | None) -> int | None:
+    """출시연도 — 두 소스 중 이른 값. Musicae의 앨범 연도는 컴필레이션이면
+    재발매 연도라 불신한다 (틀린 연도로 벌주느니 중립이 낫다 — 리서치 결론).
+    FreqBlog(iTunes 계열) 연도가 있으면 그쪽이 원발매에 가깝다."""
+    fb_year = _parse_year((freqblog_raw or {}).get("release_date"))
+    album = (musicae_raw or {}).get("album") or {}
+    mu_year = _parse_year(album.get("album_release_date"))
+    if album.get("album_type") == "compilation":
+        mu_year = None
+    years = [y for y in (fb_year, mu_year) if y is not None]
+    return min(years) if years else None
 
 
 def _bpm_in_profile(bpm: float, ranges: list[list[float]]) -> bool:
@@ -102,9 +122,9 @@ def build_pool(
             continue
         if bpm_ranges and not _bpm_in_profile(r["bpm"], bpm_ranges):
             continue
-        key_conf = None
-        if r["freqblog_raw"]:
-            key_conf = json.loads(r["freqblog_raw"]).get("key_confidence")
+        fb_raw = json.loads(r["freqblog_raw"]) if r["freqblog_raw"] else None
+        mu_raw = json.loads(r["musicae_raw"]) if r.get("musicae_raw") else None
+        key_conf = fb_raw.get("key_confidence") if fb_raw else None
         scores = json.loads(r["musicae_scores"]) if r["musicae_scores"] else {}
         if r.get("musicae_genres"):
             genres = frozenset(g.lower() for g in json.loads(r["musicae_genres"]))
@@ -121,6 +141,7 @@ def build_pool(
             vocal_risk=scores.get("vocal_risk"),
             blendability=scores.get("blendability"),
             genres=genres,
+            year=_release_year(fb_raw, mu_raw),
         ))
     return pool
 
@@ -193,6 +214,7 @@ def transition_cost(a: SeqTrack, b: SeqTrack, rules: dict) -> float | None:
 
     energy_c = abs(b.energy - a.energy)
     genre_c = genre_distance(a, b)
+    era_c = era_cost(a, b, rules["transitions"].get("era", {}))
     blend_c = (1.0 - b.blendability) if b.blendability is not None else 0.3
     thr = rules["constraints"]["vocal_risk_threshold"]
     vocal_c = 1.0 if (
@@ -212,8 +234,22 @@ def transition_cost(a: SeqTrack, b: SeqTrack, rules: dict) -> float | None:
 
     return (w["key"] * key_c + w["bpm"] * bpm_c
             + w["energy_continuity"] * energy_c + w["genre"] * genre_c
-            + w["blendability"] * blend_c
+            + w.get("era", 0.0) * era_c + w["blendability"] * blend_c
             + w["vocal_overlap"] * vocal_c + bucket_pen)
+
+
+def era_cost(a: SeqTrack, b: SeqTrack, era_cfg: dict) -> float:
+    """출시연도 거리 0~1 — window 이내 무비용, cap에서 최대 (그 너머 동일).
+    연도를 모르면 중립 0.5. 근거: rekordbox Era 매칭, MIR ±3년 관례,
+    라우드니스 전쟁(시대별 마스터링 격차) — docs/phase4-design.md."""
+    if a.year is None or b.year is None:
+        return 0.5
+    d = abs(a.year - b.year)
+    window = era_cfg.get("window_years", 3)
+    cap = era_cfg.get("cap_years", 15)
+    if d <= window:
+        return 0.0
+    return min(1.0, (d - window) / max(cap - window, 1))
 
 
 def genre_distance(a: SeqTrack, b: SeqTrack) -> float:
@@ -381,7 +417,8 @@ def render_report(seq: list[SeqTrack], rules: dict) -> str:
                     f"Δbpm {pct:.1f}%{warn}")
         genres = ",".join(sorted(t.genres)[:2]) or t.buckets[0]
         lines.append(
-            f"{pos:>2}. [{t.camelot:>3} {t.bpm:5.1f} E{t.energy:.2f}] "
+            f"{pos:>2}. [{t.camelot:>3} {t.bpm:5.1f} E{t.energy:.2f} "
+            f"{t.year or '----'}] "
             f"{t.name[:34]:36} {t.artist[:14]:14} {genres[:24]:26} {move}"
         )
         prev = t

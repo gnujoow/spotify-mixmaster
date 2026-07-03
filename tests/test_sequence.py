@@ -36,6 +36,7 @@ RULES = {
             "confidence_floor": 0.5,
         },
         "bpm": {"seamless_pct": 2, "max_pct": 6, "allow_half_double": True},
+        "era": {"window_years": 3, "cap_years": 15},
     },
     "constraints": {
         "max_artist_run": 3, "artist_min_gap": 0,
@@ -49,7 +50,7 @@ RULES = {
     },
     "weights": {
         "key": 0.4, "bpm": 0.25, "energy_continuity": 0.1, "genre": 0.35,
-        "blendability": 0.1, "vocal_overlap": 0.1, "curve": 0.6,
+        "era": 0.2, "blendability": 0.1, "vocal_overlap": 0.1, "curve": 0.6,
     },
     "search": {"beam_width": 20, "expand_per_beam": 6, "jitter": 0.0},
 }
@@ -128,8 +129,8 @@ def test_transition_seamless_bpm_costs_nothing():
     a = track(camelot="8A", bpm=120, energy=0.7)
     b = track(id="b", camelot="8A", bpm=121, energy=0.7)  # 같은 키, +0.8%
     c = transition_cost(a, b, RULES)
-    # blendability 중립(0.3) + 장르 중립(0.5)만
-    assert c == pytest.approx(0.1 * 0.3 + 0.35 * 0.5)
+    # blendability 중립(0.3) + 장르 중립(0.5) + era 중립(0.5)만
+    assert c == pytest.approx(0.1 * 0.3 + 0.35 * 0.5 + 0.2 * 0.5)
 
 
 # ---- min_score 하드 컷과 confidence 완화 ----
@@ -145,7 +146,8 @@ def test_low_confidence_relaxes_hard_cut():
     c = transition_cost(a, b, RULES)
     assert c is not None
     # 키 비용은 중립 상한 0.5로 캡
-    assert c <= 0.4 * 0.5 + 0.25 * 1 + 0.1 * 1 + 0.35 * 0.5 + 0.1 * 0.3 + 0.1
+    assert c <= 0.4 * 0.5 + 0.25 * 1 + 0.1 * 1 + 0.35 * 0.5 + 0.2 * 0.5 \
+        + 0.1 * 0.3 + 0.1
 
 
 # ---- vocal / bucket ----
@@ -213,6 +215,49 @@ def test_build_pool_parses_genres_with_freqblog_fallback():
     assert by_id["m"].genres == frozenset({"funky house", "disco house"})
     assert by_id["f"].genres == frozenset({"r&b/soul"})
     assert by_id["none"].genres == frozenset()
+
+
+# ---- 출시연도 (era) ----
+
+def test_era_cost_window_ramp_and_cap():
+    from mixmaster.sequence import era_cost
+
+    cfg = {"window_years": 3, "cap_years": 15}
+    assert era_cost(track(year=2020), track(id="b", year=2022), cfg) == 0.0
+    assert era_cost(track(year=2020), track(id="b", year=2023), cfg) == 0.0
+    # window 밖은 선형: 9년 차이 → (9-3)/(15-3) = 0.5
+    assert era_cost(track(year=2014), track(id="b", year=2023), cfg) \
+        == pytest.approx(0.5)
+    # cap 이상은 최대 1.0 (30년이나 15년이나 동일)
+    assert era_cost(track(year=1990), track(id="b", year=2023), cfg) == 1.0
+    # 연도 모르면 중립
+    assert era_cost(track(), track(id="b", year=2023), cfg) == 0.5
+
+
+def test_release_year_prefers_earliest_and_distrusts_compilation():
+    from mixmaster.sequence import _release_year
+
+    # 두 소스 중 이른 값 (Blitzkrieg Bop 사례: 원발매 vs 재발매)
+    fb = {"release_date": "1976-04-23"}
+    mu = {"album": {"album_release_date": "2017-01-01", "album_type": "album"}}
+    assert _release_year(fb, mu) == 1976
+    # 컴필레이션 연도는 불신 — FreqBlog 없으면 None (중립)
+    comp = {"album": {"album_release_date": "2025-12-08",
+                      "album_type": "compilation"}}
+    assert _release_year(None, comp) is None
+    assert _release_year(fb, comp) == 1976
+    assert _release_year(None, mu) == 2017
+    assert _release_year(None, None) is None
+
+
+def test_build_pool_extracts_year():
+    rows = [
+        _row("t1", freqblog_raw='{"release_date": "2018-08-10"}'),
+        _row("t2", musicae_raw='{"album": {"album_release_date": "2021-03-01", '
+                               '"album_type": "single"}}'),
+    ]
+    pool = build_pool(rows, RULES)
+    assert [t.year for t in pool] == [2018, 2021]
 
 
 # ---- 곡선 ----
@@ -308,7 +353,7 @@ def _row(id="t1", **kw):
         genre_bucket="house", dj_slots='["peak"]',
         bpm=120.0, camelot="8A", energy=0.7,
         freqblog_raw=None, freqblog_genre=None,
-        musicae_scores=None, musicae_genres=None,
+        musicae_scores=None, musicae_genres=None, musicae_raw=None,
     )
     row.update(kw)
     return row

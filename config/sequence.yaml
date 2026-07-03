@@ -42,6 +42,11 @@ transitions:
     seamless_pct: 2    # 이내는 비용 0
     max_pct: 6         # 하드 경계 (CDJ ±6 관례 = 1반음)
     allow_half_double: true   # 87<->174 같은 반/배속 매칭 허용
+  era:                 # 출시연도 — 프로덕션 시대 결 (weights.era: 0 = 끔)
+    window_years: 3    # 이내는 무비용 (MIR ±3년 관례)
+    cap_years: 15      # 여기서 최대 비용, 그 너머는 동일
+                       # 연도는 FreqBlog/Musicae 중 이른 값, 컴필레이션
+                       # 앨범 연도(재발매)는 불신 → 중립 처리
 
 constraints:
   max_artist_run: 3         # 같은 아티스트 연속 상한 (미니셋 허용)
@@ -108,6 +113,7 @@ weights:                    # 비용 성분 배합 (합이 1일 필요 없음)
   bpm: 0.25
   energy_continuity: 0.10   # 인접 곡 에너지 연속성
   genre: 0.35               # 곡 단위 장르 겹침 (버킷보다 세밀한 결 유지)
+  era: 0.15                 # 출시연도 근접 (0 = 끔)
   blendability: 0.10        # Musicae 점수 (없으면 중립 0.3)
   vocal_overlap: 0.10
   curve: 0.60               # 에너지 곡선 목표 편차 (위치 비용)

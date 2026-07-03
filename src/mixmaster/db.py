@@ -401,7 +401,8 @@ class Database:
                       COALESCE(e.camelot, m.camelot) AS camelot,
                       COALESCE(e.energy, m.energy) AS energy,
                       e.raw AS freqblog_raw, e.genre AS freqblog_genre,
-                      m.scores AS musicae_scores, m.genres AS musicae_genres
+                      m.scores AS musicae_scores, m.genres AS musicae_genres,
+                      m.raw AS musicae_raw
                FROM tracks t
                JOIN track_class tc ON tc.track_id = t.spotify_id
                LEFT JOIN enrichment e ON e.track_id = t.spotify_id
