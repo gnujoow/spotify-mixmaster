@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 from pathlib import Path
 
@@ -77,6 +78,19 @@ def main() -> None:
         "--create", metavar="NAME",
         help="결과를 이 이름의 비공개 Spotify 플레이리스트로 생성 "
              "(토큰이 있는 곳 — 운영은 Pi — 에서 실행할 것)",
+    )
+    p_seq.add_argument(
+        "--description", metavar="TEXT",
+        help="--create 시 설명란 앞부분 (Hermes가 지은 문구 등). "
+             "생성 조건 요약이 뒤에 자동으로 붙음",
+    )
+    p_seq.add_argument(
+        "--json", action="store_true",
+        help="사람용 리포트 대신 구조화 JSON 출력 (Hermes 연동용)",
+    )
+    p_seq.add_argument(
+        "--candidates", type=int, default=1, metavar="N",
+        help="후보 셋 N개 생성 (각자 seed 포함 — 고른 뒤 --seed로 재현)",
     )
     p_res = sub.add_parser(
         "resequence", help="기존 플레이리스트를 시퀀싱 규칙으로 재배열"
@@ -192,27 +206,50 @@ def _run(args: argparse.Namespace) -> None:
             for slot, n in sorted(r["slots"].items(), key=lambda x: -x[1]):
                 print(f"    {slot:12} {n:>5}")
         elif args.command == "sequence":
-            r = sequence_mod.make_set(
-                db, args.rules,
-                minutes=args.minutes, tracks=args.tracks,
-                slots=args.slots, buckets=args.buckets, curve=args.curve,
-                seed_track_id=args.seed_track, seed=args.seed,
-            )
-            print(
-                f"풀 {r['pool_size']}곡 → {len(r['tracks'])}곡 셋 "
-                f"(곡선: {r['curve']}, 규칙: {args.rules})\n"
-            )
-            print(r["report"])
-            if len(r["tracks"]) < r["requested"]:
-                print(
-                    f"\n주의: 제약 안에서 {r['requested']}곡을 못 채우고 "
-                    f"{len(r['tracks'])}곡에서 멈췄습니다 — 필터를 넓히거나 "
-                    "규칙을 완화해 보세요."
+            if args.candidates > 1 and args.create:
+                raise sequence_mod.SequenceError(
+                    "--candidates와 --create는 함께 못 씁니다 — 후보를 고른 뒤 "
+                    "그 seed로 --create를 재실행하세요."
                 )
+            results = []
+            for i in range(max(args.candidates, 1)):
+                seed_i = args.seed + i if args.seed is not None else None
+                results.append(sequence_mod.make_set(
+                    db, args.rules,
+                    minutes=args.minutes, tracks=args.tracks,
+                    slots=args.slots, buckets=args.buckets, curve=args.curve,
+                    seed_track_id=args.seed_track, seed=seed_i,
+                ))
+            if args.json:
+                rules = sequence_mod.load_rules(args.rules)
+                print(json.dumps({
+                    "pool_size": results[0]["pool_size"],
+                    "candidates": [
+                        sequence_mod.set_payload(r, rules) for r in results
+                    ],
+                }, ensure_ascii=False))
+                return
+            for r in results:
+                print(
+                    f"풀 {r['pool_size']}곡 → {len(r['tracks'])}곡 셋 "
+                    f"(곡선: {r['curve']}, seed {r['seed']}, 규칙: {args.rules})\n"
+                )
+                print(r["report"])
+                if len(r["tracks"]) < r["requested"]:
+                    print(
+                        f"\n주의: 제약 안에서 {r['requested']}곡을 못 채우고 "
+                        f"{len(r['tracks'])}곡에서 멈췄습니다 (미완성) — 필터를 "
+                        "넓히거나 규칙을 완화해 보세요."
+                    )
+                if len(results) > 1:
+                    print("\n" + "=" * 72 + "\n")
+            r = results[0]
             if args.create:
                 desc = sequence_mod.describe_set(
-                    r, slots=args.slots, buckets=args.buckets, seed=args.seed
+                    r, slots=args.slots, buckets=args.buckets, seed=r["seed"]
                 )
+                if args.description:
+                    desc = f"{args.description} · {desc}"[:300]
                 name = r["playlist_prefix"] + args.create
                 with SpotifyClient(auth) as client:
                     playlist = sequence_mod.publish_set(

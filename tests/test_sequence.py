@@ -524,6 +524,35 @@ def test_describe_set_records_conditions_within_limit():
     assert "슬롯" not in plain and "seed" not in plain
 
 
+# ---- 구조화 출력 (Hermes 연동) ----
+
+def test_transitions_data_and_set_payload():
+    from mixmaster.sequence import set_payload, transitions_data
+
+    seq = [
+        track(id="a", camelot="8A", bpm=120, year=2020,
+              genres=frozenset({"deep house"})),
+        track(id="b", camelot="9A", bpm=121, year=2021, artist="b"),
+        track(id="c", camelot="11A", bpm=122, year=2022, artist="c"),  # +2 부스트
+    ]
+    trans = transitions_data(seq, RULES)
+    assert trans[0]["move"] == "up1" and trans[0]["warn"] is None
+    assert trans[1]["move"] == "boost2" and trans[1]["warn"] == "boost"
+    payload = set_payload(
+        {"tracks": seq, "requested": 5, "curve": "flat", "seed": 42}, RULES
+    )
+    assert payload["complete"] is False  # 3 < 5 — 미완성 표시 (Hermes 보고용)
+    assert payload["seed"] == 42
+    assert payload["boosts"] == 1
+    assert payload["tracks"][0] == {
+        "position": 1, "id": "a", "name": "a", "artist": "a",
+        "camelot": "8A", "bpm": 120, "energy": 0.7, "year": 2020,
+        "genres": ["deep house"], "buckets": ["house"],
+    }
+    import json as json_mod
+    json_mod.dumps(payload)  # 직렬화 가능해야 함
+
+
 def test_repo_default_rules_load_and_are_consistent():
     rules = load_rules(__import__("pathlib").Path("config/sequence.yaml"))
     assert rules["set"]["curve"] in rules["curves"]

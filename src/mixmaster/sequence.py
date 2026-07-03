@@ -388,41 +388,74 @@ def sequence_tracks(
     return [pool[i] for i in best.seq]
 
 
-# ---- 리포트 ----
+# ---- 리포트 / 구조화 출력 ----
 
-def render_report(seq: list[SeqTrack], rules: dict) -> str:
+def transitions_data(seq: list[SeqTrack], rules: dict) -> list[dict]:
+    """인접 전이 정보 — 사람용 리포트와 --json(Hermes 크리틱용) 공용."""
     bpm_cfg = rules["transitions"]["bpm"]
     cam_cfg = rules["transitions"]["camelot"]
+    out = []
+    for prev, t in zip(seq, seq[1:]):
+        d, flip = camelot_move(prev, t)
+        pct = bpm_delta_pct(prev, t, bpm_cfg["allow_half_double"])
+        boost = is_boost(prev, t)
+        out.append({
+            "move": move_name(prev.cam_letter, d, flip) or "clash",
+            "camelot": f"{prev.camelot}→{t.camelot}",
+            "key_score": camelot_score(prev, t, cam_cfg),
+            "bpm_pct": round(pct, 2),
+            "boost": boost,
+            "warn": "boost" if boost else ("bpm" if pct > 4 else None),
+        })
+    return out
+
+
+def set_payload(result: dict, rules: dict) -> dict:
+    """--json 출력용 페이로드 — Hermes가 셋을 평가·선택하는 데 필요한 전부."""
+    seq = result["tracks"]
+    trans = transitions_data(seq, rules)
+    return {
+        "seed": result.get("seed"),
+        "complete": len(seq) >= result["requested"],
+        "requested": result["requested"],
+        "curve": result["curve"],
+        "minutes": sum(t.duration_ms for t in seq) // 60_000,
+        "boosts": sum(1 for x in trans if x["boost"]),
+        "avg_bpm_pct": round(
+            sum(x["bpm_pct"] for x in trans) / len(trans), 2
+        ) if trans else 0.0,
+        "tracks": [
+            {
+                "position": i + 1, "id": t.id, "name": t.name,
+                "artist": t.artist, "camelot": t.camelot, "bpm": t.bpm,
+                "energy": t.energy, "year": t.year,
+                "genres": sorted(t.genres), "buckets": t.buckets,
+            }
+            for i, t in enumerate(seq)
+        ],
+        "transitions": trans,
+    }
+
+
+def render_report(seq: list[SeqTrack], rules: dict) -> str:
+    trans = transitions_data(seq, rules)
     lines = []
-    total_ms = 0
-    boosts = 0
-    pcts = []
-    prev = None
     for pos, t in enumerate(seq, start=1):
-        total_ms += t.duration_ms
         move = ""
-        if prev is not None:
-            d, flip = camelot_move(prev, t)
-            name = move_name(prev.cam_letter, d, flip) or "clash"
-            score = camelot_score(prev, t, cam_cfg)
-            pct = bpm_delta_pct(prev, t, bpm_cfg["allow_half_double"])
-            pcts.append(pct)
-            warn = ""
-            if is_boost(prev, t):
-                boosts += 1
-                warn = " ⚠부스트"
-            elif pct > 4:
-                warn = " ⚠BPM"
-            move = (f"{prev.camelot}→{t.camelot} {name}({score:.2f}) "
-                    f"Δbpm {pct:.1f}%{warn}")
+        if pos > 1:
+            x = trans[pos - 2]
+            warn = {"boost": " ⚠부스트", "bpm": " ⚠BPM"}.get(x["warn"], "")
+            move = (f"{x['camelot']} {x['move']}({x['key_score']:.2f}) "
+                    f"Δbpm {x['bpm_pct']:.1f}%{warn}")
         genres = ",".join(sorted(t.genres)[:2]) or t.buckets[0]
         lines.append(
             f"{pos:>2}. [{t.camelot:>3} {t.bpm:5.1f} E{t.energy:.2f} "
             f"{t.year or '----'}] "
             f"{t.name[:34]:36} {t.artist[:14]:14} {genres[:24]:26} {move}"
         )
-        prev = t
-    avg_pct = sum(pcts) / len(pcts) if pcts else 0.0
+    total_ms = sum(t.duration_ms for t in seq)
+    boosts = sum(1 for x in trans if x["boost"])
+    avg_pct = sum(x["bpm_pct"] for x in trans) / len(trans) if trans else 0.0
     lines.append(
         f"\n{len(seq)}곡 · {total_ms // 60000}분 · 부스트 {boosts}회 · "
         f"평균 Δbpm {avg_pct:.1f}%"
@@ -551,7 +584,11 @@ def make_set(
     if len(pool) < 2:
         raise SequenceError(f"풀이 너무 작습니다 ({len(pool)}곡) — 필터를 넓히세요.")
 
-    rng = random.Random(seed)  # seed=None이면 실행마다 다름 (Q12 결정)
+    # 시드를 항상 구체값으로 확정해 결과에 기록 — 마음에 든 셋을
+    # --seed로 재현하고, Hermes가 고른 후보를 --create로 재실행할 수 있게
+    if seed is None:
+        seed = random.Random().randrange(1_000_000)
+    rng = random.Random(seed)
 
     if tracks is not None:
         n = min(tracks, len(pool))
@@ -569,7 +606,7 @@ def make_set(
             n = min(max(2, round(target_ms / avg_ms)), len(pool))
             seq = sequence_tracks(pool, n, rules, points,
                                   seed_track_id=seed_track_id,
-                                  rng=random.Random(seed) if seed is not None else rng)
+                                  rng=random.Random(seed))
             actual_avg = sum(t.duration_ms for t in seq) / len(seq)
             if abs(actual_avg - avg_ms) < avg_ms * 0.05:
                 break
@@ -580,6 +617,7 @@ def make_set(
         "pool_size": len(pool),
         "requested": n,
         "curve": curve_name,
+        "seed": seed,
         # Spotify API가 폴더를 미지원해 이름 프리픽스로 생성물을 모은다
         "playlist_prefix": rules["set"].get("playlist_prefix", ""),
     }
