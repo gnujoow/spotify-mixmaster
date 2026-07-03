@@ -73,6 +73,11 @@ def main() -> None:
     p_seq.add_argument(
         "--seed", type=int, help="난수 시드 — 지정하면 같은 조건에서 같은 셋"
     )
+    p_seq.add_argument(
+        "--create", metavar="NAME",
+        help="결과를 이 이름의 비공개 Spotify 플레이리스트로 생성 "
+             "(토큰이 있는 곳 — 운영은 Pi — 에서 실행할 것)",
+    )
     sub.add_parser("stats", help="DB 현황 출력")
     args = parser.parse_args()
 
@@ -184,6 +189,17 @@ def _run(args: argparse.Namespace) -> None:
                     f"{len(r['tracks'])}곡에서 멈췄습니다 — 필터를 넓히거나 "
                     "규칙을 완화해 보세요."
                 )
+            if args.create:
+                desc = sequence_mod.describe_set(
+                    r, slots=args.slots, buckets=args.buckets, seed=args.seed
+                )
+                name = r["playlist_prefix"] + args.create
+                with SpotifyClient(auth) as client:
+                    playlist = sequence_mod.publish_set(
+                        client, r["tracks"], name, desc
+                    )
+                url = playlist.get("external_urls", {}).get("spotify", "")
+                print(f"\n플레이리스트 생성됨: {name} {url}")
         elif args.command == "stats":
             s = db.stats()
             print(f"좋아요 곡:        {s['liked_tracks']:>6}")

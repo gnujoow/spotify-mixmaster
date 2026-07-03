@@ -296,9 +296,52 @@ def test_load_rules_validates_sections(tmp_path):
         load_rules(p)
 
 
+# ---- 발행 (Phase 5) ----
+
+class _FakeClient:
+    def __init__(self):
+        self.created = None
+        self.added = []
+
+    def create_playlist(self, name, description="", public=False):
+        self.created = (name, description, public)
+        return {"id": "pl1", "external_urls": {"spotify": "https://x/pl1"}}
+
+    def add_playlist_items(self, playlist_id, uris):
+        self.added.append((playlist_id, uris))
+
+
+def test_publish_set_creates_private_playlist_in_order():
+    from mixmaster.sequence import publish_set
+
+    tracks = [track(id="aaa"), track(id="bbb"), track(id="ccc")]
+    client = _FakeClient()
+    playlist = publish_set(client, tracks, "Friday Peak", "설명")
+    assert client.created == ("Friday Peak", "설명", False)
+    assert client.added == [
+        ("pl1", ["spotify:track:aaa", "spotify:track:bbb", "spotify:track:ccc"])
+    ]
+    assert playlist["id"] == "pl1"
+
+
+def test_describe_set_records_conditions_within_limit():
+    from mixmaster.sequence import describe_set
+
+    result = {"tracks": [track(id=f"t{i}") for i in range(20)], "curve": "classic"}
+    desc = describe_set(result, slots=["peak"], buckets=["house", "garage"], seed=42)
+    assert "classic" in desc and "20곡 80분" in desc
+    assert "peak" in desc and "house,garage" in desc and "seed 42" in desc
+    assert len(desc) <= 300
+    # 조건 없는 실행은 조건 항목 생략
+    plain = describe_set(result, slots=None, buckets=None, seed=None)
+    assert "슬롯" not in plain and "seed" not in plain
+
+
 def test_repo_default_rules_load_and_are_consistent():
     rules = load_rules(__import__("pathlib").Path("config/sequence.yaml"))
     assert rules["set"]["curve"] in rules["curves"]
     scores = rules["transitions"]["camelot"]["scores"]
     assert scores["same"] == 1.0
     assert rules["constraints"]["max_artist_run"] == 3
+    # 폴더 대용 프리픽스 — 비어 있으면 생성물이 흩어진다
+    assert rules["set"]["playlist_prefix"]

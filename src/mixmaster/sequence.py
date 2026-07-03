@@ -347,6 +347,30 @@ def render_report(seq: list[SeqTrack], rules: dict) -> str:
     return "\n".join(lines)
 
 
+# ---- 발행 (Phase 5) ----
+
+def describe_set(result: dict, *, slots, buckets, seed) -> str:
+    """플레이리스트 설명란 — 생성 조건 자동 기록 (Spotify 최대 300자)."""
+    seq = result["tracks"]
+    total_min = sum(t.duration_ms for t in seq) // 60_000
+    parts = [
+        f"mixmaster 생성 · 곡선 {result['curve']} · {len(seq)}곡 {total_min}분",
+        f"슬롯 {','.join(slots)}" if slots else None,
+        f"버킷 {','.join(buckets)}" if buckets else None,
+        f"seed {seed}" if seed is not None else None,
+    ]
+    return " · ".join(p for p in parts if p)[:300]
+
+
+def publish_set(client, tracks: list[SeqTrack], name: str, description: str) -> dict:
+    """시퀀싱 결과를 비공개 플레이리스트로 생성. 반환: 생성된 플레이리스트."""
+    playlist = client.create_playlist(name, description=description)
+    client.add_playlist_items(
+        playlist["id"], [f"spotify:track:{t.id}" for t in tracks]
+    )
+    return playlist
+
+
 # ---- 진입점 ----
 
 def make_set(
@@ -404,4 +428,6 @@ def make_set(
         "pool_size": len(pool),
         "requested": n,
         "curve": curve_name,
+        # Spotify API가 폴더를 미지원해 이름 프리픽스로 생성물을 모은다
+        "playlist_prefix": rules["set"].get("playlist_prefix", ""),
     }

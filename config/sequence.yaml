@@ -9,6 +9,8 @@
 set:
   minutes: 90          # 셋 길이 (duration 합산). --tracks 지정 시 곡 수 우선
   curve: classic       # curves 항목 이름
+  playlist_prefix: "MM · "   # --create 이름 앞에 자동으로 붙는 관리 태그
+                             # (Spotify API가 폴더를 미지원해 폴더 대용)
 
 curves:                # [위치 비율 0~1, 목표 에너지] 좌표 — 선형 보간
   classic: [[0.0, 0.45], [0.66, 0.95], [1.0, 0.55]]   # 피크가 셋의 2/3 지점
