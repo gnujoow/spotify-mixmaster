@@ -10,6 +10,7 @@ score/mood/genres).
 from __future__ import annotations
 
 import json
+import re
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -25,7 +26,7 @@ def import_file(db: Database, path: Path) -> dict[str, Any]:
         raise ValueError(f"JSON 배열이 필요합니다: {path}")
 
     liked = db.liked_track_ids()
-    imported = unmatched = bad = 0
+    imported = miss = unmatched = bad = 0
     now = datetime.now(timezone.utc).isoformat()
     for item in data:
         if not isinstance(item, dict):
@@ -37,6 +38,14 @@ def import_file(db: Database, path: Path) -> dict[str, Any]:
             continue
         if track_id not in liked:
             unmatched += 1  # 좋아요 목록에 없는 곡 (해제됐거나 잘못된 ID)
+            continue
+        if item.get("success") is False:
+            # Musicae 카탈로그 미스 — 빈 행으로 기록해 다음 달 배치가
+            # 같은 곡에 크레딧을 다시 쓰지 않게 한다 (재시도는 수동 결정).
+            db.upsert_musicae(
+                track_id, {}, raw=json.dumps(item, ensure_ascii=False), imported_at=now
+            )
+            miss += 1
             continue
         harmony = item.get("harmony") or {}
         rhythm = item.get("rhythm") or {}
@@ -64,10 +73,22 @@ def import_file(db: Database, path: Path) -> dict[str, Any]:
         )
         imported += 1
     db.commit()
-    return {"imported": imported, "unmatched": unmatched, "bad": bad}
+    return {"imported": imported, "miss": miss, "unmatched": unmatched, "bad": bad}
 
 
 def _spotify_id(item: dict) -> str | None:
+    """API 응답(track.ids.spotify)과 Apify 액터 내보내기(track.track_id /
+    target / url) 두 형태를 모두 지원한다."""
     track = item.get("track") or {}
     ids = track.get("ids") or {}
-    return ids.get("spotify") or item.get("spotify_id") or item.get("id")
+    tid = (
+        ids.get("spotify")
+        or track.get("track_id")
+        or item.get("target")
+        or item.get("spotify_id")
+        or item.get("id")
+    )
+    if not tid and item.get("url"):
+        m = re.search(r"open\.spotify\.com/track/([A-Za-z0-9]{22})", item["url"])
+        tid = m.group(1) if m else None
+    return tid

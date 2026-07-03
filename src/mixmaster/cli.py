@@ -126,6 +126,7 @@ def _run(args: argparse.Namespace) -> None:
             r = import_file(db, args.file)
             print(
                 f"임포트 완료: {r['imported']}곡"
+                + (f", 카탈로그 미스 {r['miss']}곡 (재과금 방지용 기록)" if r["miss"] else "")
                 + (f", 좋아요 목록 밖 {r['unmatched']}곡" if r["unmatched"] else "")
                 + (f", 형식 불량 {r['bad']}건" if r["bad"] else "")
             )
