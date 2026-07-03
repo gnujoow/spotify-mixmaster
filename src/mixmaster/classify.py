@@ -1,0 +1,75 @@
+"""Phase 3: 장르 버킷 + DJ 슬롯 분류.
+
+규칙은 config/classify.yaml에 있고 사용자가 직접 수정한다. classify는
+YAML + enrichment 데이터에서 track_class 테이블을 통째로 재계산하는
+멱등 연산이라, 규칙을 고친 뒤 다시 돌리면 전체가 새 규칙으로 재분류된다.
+
+- 장르 버킷: 곡의 태그 풀(아티스트 Last.fm 태그 + FreqBlog genre)에
+  YAML의 키워드가 부분 문자열로 매치되는 첫 버킷. 순서가 우선순위다.
+- DJ 슬롯: energy/bpm 등 수치 축의 [min, max) 범위 조건. 한 곡이 여러
+  슬롯에 걸릴 수 있고(정상), 조건 축이 결측이면 그 슬롯엔 안 들어간다.
+"""
+
+from __future__ import annotations
+
+import json
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+import yaml
+
+from .db import Database
+
+UNCLASSIFIED = "etc"
+
+
+def load_rules(path: Path) -> dict:
+    rules = yaml.safe_load(path.read_text())
+    if not isinstance(rules, dict) or "genre_buckets" not in rules or "dj_slots" not in rules:
+        raise ValueError(f"규칙 파일에 genre_buckets/dj_slots가 필요합니다: {path}")
+    return rules
+
+
+def bucket_for(tags: list[str], rules: dict) -> str:
+    """태그 풀에서 첫 매치 버킷. YAML에 적힌 순서가 우선순위."""
+    pool = [t.lower() for t in tags if t]
+    for bucket, keywords in rules["genre_buckets"].items():
+        for kw in keywords or []:
+            kw = kw.lower()
+            if any(kw in tag for tag in pool):
+                return bucket
+    return UNCLASSIFIED
+
+
+def slots_for(track: dict, rules: dict) -> list[str]:
+    """수치 조건을 전부 만족하는 슬롯 목록. 조건 축이 결측이면 불만족."""
+    matched = []
+    for slot, conditions in rules["dj_slots"].items():
+        ok = True
+        for axis, bounds in (conditions or {}).items():
+            value = track.get(axis)
+            if value is None or not (bounds[0] <= value < bounds[1]):
+                ok = False
+                break
+        if ok:
+            matched.append(slot)
+    return matched
+
+
+def classify_all(db: Database, rules_path: Path) -> dict[str, Any]:
+    rules = load_rules(rules_path)
+    tracks = db.enriched_tracks_for_classify()
+    rows = []
+    bucket_counts: dict[str, int] = {}
+    slot_counts: dict[str, int] = {}
+    for t in tracks:
+        tag_pool = list(t["tags"]) + ([t["genre"]] if t["genre"] else [])
+        bucket = bucket_for(tag_pool, rules)
+        slots = slots_for(t, rules)
+        rows.append((t["spotify_id"], bucket, json.dumps(slots)))
+        bucket_counts[bucket] = bucket_counts.get(bucket, 0) + 1
+        for s in slots:
+            slot_counts[s] = slot_counts.get(s, 0) + 1
+    db.replace_track_class(rows, datetime.now(timezone.utc).isoformat())
+    return {"total": len(rows), "buckets": bucket_counts, "slots": slot_counts}

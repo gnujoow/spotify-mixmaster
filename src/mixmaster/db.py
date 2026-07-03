@@ -67,6 +67,19 @@ CREATE TABLE enrichment (
 ALTER TABLE tracks ADD COLUMN enrich_attempts INTEGER NOT NULL DEFAULT 0;
 """
 
+# v3의 UPDATE: 2026-02 변경 후 Dev Mode 앱에는 Spotify가 장르를 항상 빈
+# 배열로 반환해서(602/602 실측) 수집돼 있던 값이 전부 쓰레기 []였다.
+# NULL로 되돌려 새 소스(Last.fm 태그)가 다시 채우게 한다.
+_SCHEMA_V3 = """
+CREATE TABLE track_class (
+    track_id TEXT PRIMARY KEY REFERENCES tracks(spotify_id) ON DELETE CASCADE,
+    genre_bucket TEXT NOT NULL,
+    dj_slots TEXT NOT NULL,
+    classified_at TEXT NOT NULL
+);
+UPDATE artists SET genres = NULL
+"""
+
 
 class Database:
     def __init__(self, path: Path | str):
@@ -88,7 +101,7 @@ class Database:
         # 상태(테이블은 있는데 user_version은 그대로)로 남는다. 명시적
         # 트랜잭션으로 스키마 변경과 버전 갱신을 원자적으로 묶고,
         # BEGIN IMMEDIATE + 버전 재확인으로 동시 실행도 안전하게 한다.
-        for target, script in enumerate((_SCHEMA_V1, _SCHEMA_V2), start=1):
+        for target, script in enumerate((_SCHEMA_V1, _SCHEMA_V2, _SCHEMA_V3), start=1):
             if self.conn.execute("PRAGMA user_version").fetchone()[0] >= target:
                 continue
             self.conn.execute("BEGIN IMMEDIATE")
@@ -187,6 +200,13 @@ class Database:
         ).fetchall()
         return [r["spotify_id"] for r in rows]
 
+    def artists_missing_tags(self) -> list[tuple[str, str]]:
+        """태그 미수집 아티스트의 (id, 이름) — Last.fm은 이름으로 조회한다."""
+        rows = self.conn.execute(
+            "SELECT spotify_id, name FROM artists WHERE genres IS NULL"
+        ).fetchall()
+        return [(r["spotify_id"], r["name"]) for r in rows]
+
     def set_artist_genres(
         self, spotify_id: str, name: str | None, genres: list[str]
     ) -> None:
@@ -274,6 +294,40 @@ class Database:
             (track_id,),
         )
 
+    # ---- 분류 (Phase 3) ----
+
+    def enriched_tracks_for_classify(self) -> list[dict]:
+        """분류 입력: 보강 수치 + FreqBlog genre + 아티스트 태그(전 아티스트 병합)."""
+        rows = self.conn.execute(
+            """SELECT t.spotify_id, e.bpm, e.energy, e.valence, e.danceability, e.genre
+               FROM tracks t JOIN enrichment e ON e.track_id = t.spotify_id
+               WHERE t.is_liked = 1"""
+        ).fetchall()
+        tag_rows = self.conn.execute(
+            """SELECT ta.track_id, a.genres FROM track_artists ta
+               JOIN artists a ON a.spotify_id = ta.artist_id
+               WHERE a.genres IS NOT NULL"""
+        ).fetchall()
+        tags_by_track: dict[str, list[str]] = {}
+        for r in tag_rows:
+            tags_by_track.setdefault(r["track_id"], []).extend(json.loads(r["genres"]))
+        return [
+            {**dict(r), "tags": tags_by_track.get(r["spotify_id"], [])} for r in rows
+        ]
+
+    def replace_track_class(
+        self, rows: list[tuple[str, str, str]], classified_at: str
+    ) -> None:
+        """분류 결과 전체 교체 — classify는 YAML 규칙에서 항상 재계산되므로
+        누적이 아니라 통째로 갈아끼운다 (멱등)."""
+        self.conn.execute("DELETE FROM track_class")
+        self.conn.executemany(
+            """INSERT INTO track_class (track_id, genre_bucket, dj_slots, classified_at)
+               VALUES (?, ?, ?, ?)""",
+            [(tid, bucket, slots, classified_at) for tid, bucket, slots in rows],
+        )
+        self.conn.commit()
+
     # ---- meta ----
 
     def get_meta(self, key: str) -> str | None:
@@ -312,4 +366,5 @@ class Database:
             "enrichment_failed": one(
                 "SELECT COUNT(*) FROM tracks WHERE is_liked = 1 AND enrichment_status = 'failed'"
             ),
+            "classified": one("SELECT COUNT(*) FROM track_class"),
         }

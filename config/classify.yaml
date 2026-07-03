@@ -1,0 +1,27 @@
+# 분류 규칙 — 자유롭게 수정 후 `uv run mixmaster classify` 재실행 (멱등).
+#
+# genre_buckets: 태그(아티스트 Last.fm 태그 + FreqBlog genre)에 키워드가
+#   부분 문자열로 매치되는 첫 버킷으로 분류. **위에서부터 우선순위**라
+#   구체적인 버킷(k, garage)을 넓은 버킷(pop, electronic)보다 위에 둘 것.
+# dj_slots: 수치 축의 [이상, 미만) 범위. 한 곡이 여러 슬롯에 들어갈 수
+#   있고, 조건 축이 결측(energy null 등)이면 그 슬롯에서 제외됨.
+#   축: energy/valence/danceability (0~1), bpm.
+
+genre_buckets:
+  garage:     [uk garage, garage, bassline, 2-step, speed garage]
+  house:      [house, deep house, tech house, disco house, funky house, jackin, filter house, french house, organic house, afro house]
+  disco_funk: [disco, nu-disco, nu disco, funk, boogie, city pop, citypop]
+  k:          [k-pop, kpop, k-indie, korean, k-r&b, k-rap, khiphop]
+  soul_rnb:   [soul, r&b, rnb, neo-soul, neo soul, motown, quiet storm]
+  hiphop:     [hip hop, hip-hop, rap, boom bap, trap, g-funk]
+  jazz:       [jazz, bossa, swing, fusion]
+  techno_etc: [techno, trance, breakbeat, drum and bass, dnb, dubstep, electro, idm, ambient, downtempo]
+  band:       [rock, indie rock, punk, metal, shoegaze, grunge, emo]
+  pop:        [pop, synthpop, dance, electronic]   # 가장 넓은 그물 — 맨 뒤
+
+dj_slots:
+  opener:     { energy: [0.0, 0.45], bpm: [60, 118] }
+  warmup:     { energy: [0.40, 0.65], bpm: [110, 124] }
+  peak:       { energy: [0.65, 1.01], bpm: [118, 132], danceability: [0.60, 1.01] }
+  afterhours: { energy: [0.45, 0.75], valence: [0.0, 0.45], bpm: [115, 126] }
+  closer:     { energy: [0.0, 0.55], valence: [0.50, 1.01] }

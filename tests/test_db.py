@@ -88,4 +88,4 @@ def test_set_track_artists_replaces(db):
 
 def test_migration_reaches_latest_version(db):
     version = db.conn.execute("PRAGMA user_version").fetchone()[0]
-    assert version == 2
+    assert version == 3

@@ -1,16 +1,14 @@
 import pytest
 
 from mixmaster.db import Database
-from mixmaster.spotify.client import SpotifyAPIError
-from mixmaster.sync import sync_artist_genres, sync_liked_tracks
+from mixmaster.sync import sync_artist_tags, sync_liked_tracks
 
 
 class FakeClient:
-    """iter_saved_track_pages / get_artist만 흉내내는 가짜 클라이언트."""
+    """iter_saved_track_pages만 흉내내는 가짜 Spotify 클라이언트."""
 
-    def __init__(self, items, artists=None, page_size=2):
+    def __init__(self, items, page_size=2):
         self.items = items
-        self.artists = artists or {}
         self.page_size = page_size
         self.pages_served = 0
 
@@ -26,11 +24,17 @@ class FakeClient:
                 "next": "..." if offset + self.page_size < total else None,
             }
 
-    def get_artist(self, artist_id):
-        artist = self.artists.get(artist_id)
-        if artist is None:
-            raise SpotifyAPIError("not found", status_code=404)
-        return artist
+
+class FakeLastFm:
+    """artist_top_tags만 흉내내는 가짜 Last.fm 클라이언트."""
+
+    def __init__(self, tags_by_name):
+        self.tags_by_name = tags_by_name
+        self.calls = []
+
+    def artist_top_tags(self, name):
+        self.calls.append(name)
+        return self.tags_by_name.get(name)  # 없는 아티스트는 None (not found)
 
 
 def make_item(track_id, added_at="2026-07-01T00:00:00Z", artists=None, is_local=False):
@@ -200,44 +204,39 @@ def test_local_tracks_are_skipped(db):
     assert result["skipped"] == 1
 
 
-def test_genre_sync_fills_missing_and_handles_missing_artist(db):
+def test_tag_sync_fills_missing_and_handles_unknown_artist(db):
     items = [
-        make_item("t1", artists=[{"id": "a1", "name": "A1"}]),
-        make_item("t2", artists=[{"id": "a2", "name": "A2"}]),
+        make_item("t1", artists=[{"id": "a1", "name": "Artist One"}]),
+        make_item("t2", artists=[{"id": "a2", "name": "Unknown Guy"}]),
     ]
     sync_liked_tracks(FakeClient(items), db)
 
-    client = FakeClient(
-        [], artists={"a1": {"id": "a1", "name": "A1", "genres": ["k-indie"]}}
-    )
-    result = sync_artist_genres(client, db)  # a2는 404 → 빈 배열로 기록
-    assert result["fetched"] == 1
-    assert result["failed"] == 1
-    assert db.artist_ids_missing_genres() == []
+    lastfm = FakeLastFm({"Artist One": ["deep house", "k-indie"]})
+    result = sync_artist_tags(lastfm, db)  # Unknown Guy는 None → 빈 배열로 기록
+    assert result["tagged"] == 1
+    assert result["empty"] == 1
+    assert db.artists_missing_tags() == []
 
     # 재실행 시 아무것도 조회하지 않는다
-    result2 = sync_artist_genres(client, db)
+    result2 = sync_artist_tags(lastfm, db)
     assert result2["missing"] == 0
+    assert lastfm.calls == ["Artist One", "Unknown Guy"]
 
 
-def test_genre_sync_stops_gracefully_on_rate_limit(db):
+def test_tag_sync_commits_progress_when_client_raises(db):
     items = [
-        make_item("t1", artists=[{"id": "a1", "name": "A1"}]),
-        make_item("t2", artists=[{"id": "a2", "name": "A2"}]),
-        make_item("t3", artists=[{"id": "a3", "name": "A3"}]),
+        make_item("t1", artists=[{"id": "a1", "name": "First"}]),
+        make_item("t2", artists=[{"id": "a2", "name": "Boom"}]),
     ]
     sync_liked_tracks(FakeClient(items), db)
 
-    class QuotaClient(FakeClient):
-        """a2에서 일일 쿼터가 소진되는 시나리오."""
+    class ExplodingLastFm(FakeLastFm):
+        def artist_top_tags(self, name):
+            if name == "Boom":
+                raise RuntimeError("network down")
+            return super().artist_top_tags(name)
 
-        def get_artist(self, artist_id):
-            if artist_id == "a2":
-                raise SpotifyAPIError("rate limit", status_code=429)
-            return {"id": artist_id, "name": artist_id, "genres": ["g"]}
-
-    result = sync_artist_genres(QuotaClient([]), db)  # 예외가 밖으로 안 나온다
-    assert result["rate_limited"] is True
-    remaining = db.artist_ids_missing_genres()
-    assert "a2" in remaining  # 수집 못 한 아티스트는 다음 sync 대상으로 남는다
-    assert result["fetched"] == 3 - len(remaining)
+    with pytest.raises(RuntimeError):
+        sync_artist_tags(ExplodingLastFm({"First": ["disco"]}), db)
+    # 예외 전에 처리한 아티스트는 커밋돼 있어야 한다
+    assert [a for a, _ in db.artists_missing_tags()] == ["a2"]

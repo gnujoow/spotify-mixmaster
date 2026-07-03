@@ -20,6 +20,8 @@ class Config:
     # Phase 2 enrichment API 키 (없어도 Phase 1은 동작)
     musicae_api_key: str | None = None
     freqblog_api_key: str | None = None
+    # 아티스트 태그 소스 (Spotify 장르가 Dev Mode에서 빈 값이라 대체)
+    lastfm_api_key: str | None = None
 
     @property
     def redirect_uri(self) -> str:
@@ -66,4 +68,6 @@ def load_config(path: Path | None = None) -> Config:
         or enrichment.get("musicae_api_key"),
         freqblog_api_key=os.environ.get("FREQBLOG_API_KEY")
         or enrichment.get("freqblog_api_key"),
+        lastfm_api_key=os.environ.get("LASTFM_API_KEY")
+        or enrichment.get("lastfm_api_key"),
     )

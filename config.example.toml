@@ -8,7 +8,8 @@ client_id = ""
 redirect_port = 8888  # Spotify 대시보드의 Redirect URI 포트와 일치해야 함
 
 [enrichment]
-# 환경변수 MUSICAE_API_KEY / FREQBLOG_API_KEY가 우선한다.
+# 환경변수 MUSICAE_API_KEY / FREQBLOG_API_KEY / LASTFM_API_KEY가 우선한다.
 # 환경변수 대신 여기 적어도 됨 (config.toml은 gitignore되어 있음).
 # musicae_api_key = ""
 # freqblog_api_key = ""
+# lastfm_api_key = ""   # 아티스트 태그 수집 (https://www.last.fm/api/account/create)

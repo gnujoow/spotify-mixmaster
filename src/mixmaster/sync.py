@@ -13,7 +13,8 @@ from __future__ import annotations
 from typing import Any
 
 from .db import Database
-from .spotify.client import SpotifyAPIError, SpotifyClient
+from .lastfm import LastFmClient
+from .spotify.client import SpotifyClient
 
 INITIAL_SYNC_DONE = "initial_sync_done"
 
@@ -101,47 +102,29 @@ def sync_liked_tracks(
     return {"total": total, "removed": removed, **counts}
 
 
-def sync_artist_genres(client: SpotifyClient, db: Database) -> dict[str, Any]:
-    """아티스트 장르 수집. 2026-02 변경으로 배치 조회가 제거되어 단건씩 돈다.
+def sync_artist_tags(lastfm: LastFmClient, db: Database) -> dict[str, Any]:
+    """아티스트 태그 수집 (Last.fm artist.getTopTags).
 
-    50건마다 커밋하므로 중단 후 재실행하면 미조회분만 이어서 조회한다.
+    Spotify는 2026-02 이후 Dev Mode 앱에 장르를 항상 빈 배열로 반환해서
+    (실측 602/602) 이 축은 Last.fm으로 대체됐다. 50명마다 커밋하고,
+    중단 후 재실행하면 미조회분만 이어서 수집한다.
     """
-    missing = db.artist_ids_missing_genres()
-    fetched = failed = 0
-    rate_limited = False
-    for i, artist_id in enumerate(missing, 1):
-        try:
-            artist = client.get_artist(artist_id)
-        except SpotifyAPIError as e:
-            if e.status_code in (400, 404):
-                # 삭제되었거나 조회 불가한 아티스트 — 빈 배열로 기록해
-                # 다음 동기화에서 무한 재시도하지 않게 한다.
-                db.set_artist_genres(artist_id, None, [])
-                failed += 1
-                continue
-            if e.status_code == 429:
-                # Development Mode 일일 쿼터 소진(단건 조회 강제라 아티스트가
-                # 많으면 첫 수집은 며칠에 나눠 돈다). 트랙 동기화는 이미 끝난
-                # 상태이므로 실패가 아니라 '여기까지'로 마무리한다.
-                rate_limited = True
-                print(
-                    f"  rate limit — 장르 수집을 {fetched + failed}/{len(missing)}"
-                    f"에서 중단합니다. 다음 sync에서 이어서 수집합니다. ({e})"
-                )
-                break
-            db.commit()
-            raise
-        db.set_artist_genres(artist["id"], artist["name"], artist.get("genres") or [])
-        fetched += 1
-        if i % 50 == 0:
-            db.commit()
-            print(f"  장르 수집: {i}/{len(missing)}")
-    db.commit()
-    if missing and not rate_limited:
-        print(f"  장르 수집: {len(missing)}/{len(missing)}")
-    return {
-        "missing": len(missing),
-        "fetched": fetched,
-        "failed": failed,
-        "rate_limited": rate_limited,
-    }
+    missing = db.artists_missing_tags()
+    tagged = empty = 0
+    try:
+        for i, (artist_id, name) in enumerate(missing, 1):
+            tags = lastfm.artist_top_tags(name)
+            # 못 찾았거나(None) 태그가 없어도 빈 배열로 기록해 재시도 방지
+            db.set_artist_genres(artist_id, None, tags or [])
+            if tags:
+                tagged += 1
+            else:
+                empty += 1
+            if i % 50 == 0:
+                db.commit()
+                print(f"  태그 수집: {i}/{len(missing)}")
+    finally:
+        db.commit()  # 오류로 끊겨도 진행분 보존
+    if missing:
+        print(f"  태그 수집: {tagged + empty}/{len(missing)}")
+    return {"missing": len(missing), "tagged": tagged, "empty": empty}

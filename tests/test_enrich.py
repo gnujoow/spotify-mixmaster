@@ -210,13 +210,12 @@ def test_second_connection_does_not_remigrate(tmp_path):
     path = tmp_path / "m.db"
     db1 = Database(path)
     db2 = Database(path)  # 재마이그레이션을 시도하면 CREATE TABLE이 터진다
-    assert db2.conn.execute("PRAGMA user_version").fetchone()[0] == 2
+    assert db2.conn.execute("PRAGMA user_version").fetchone()[0] == 3
     db1.close()
     db2.close()
 
 
-def test_v1_db_migrates_to_v2(tmp_path):
-    # 사용자의 실DB는 v1 상태 — 업그레이드 경로 검증
+def test_v1_db_migrates_to_latest(tmp_path):
     path = tmp_path / "old.db"
     conn = sqlite3.connect(path)
     conn.executescript(_SCHEMA_V1)
@@ -228,10 +227,37 @@ def test_v1_db_migrates_to_v2(tmp_path):
     conn.close()
 
     db = Database(path)
-    assert db.conn.execute("PRAGMA user_version").fetchone()[0] == 2
+    assert db.conn.execute("PRAGMA user_version").fetchone()[0] == 3
     row = db.conn.execute("SELECT enrich_attempts FROM tracks").fetchone()
     assert row["enrich_attempts"] == 0  # 새 컬럼이 기본값으로 붙음
     db.conn.execute("SELECT * FROM enrichment").fetchall()  # 테이블 존재
+    db.conn.execute("SELECT * FROM track_class").fetchall()  # v3 테이블 존재
+    db.close()
+
+
+def test_v2_db_migration_wipes_dead_spotify_genres(tmp_path):
+    # Pi의 실DB가 v2 상태 — Spotify가 빈 배열만 줬던 장르를 NULL로 되돌려
+    # Last.fm 태그가 다시 채우게 한다
+    from mixmaster.db import _SCHEMA_V2
+
+    path = tmp_path / "v2.db"
+    conn = sqlite3.connect(path)
+    conn.executescript(_SCHEMA_V1)
+    for stmt in _SCHEMA_V2.split(";"):
+        if stmt.strip():
+            conn.execute(stmt)
+    conn.execute("PRAGMA user_version = 2")
+    conn.execute(
+        "INSERT INTO artists (spotify_id, name, genres) VALUES ('a1', 'A', '[]')"
+    )
+    conn.commit()
+    conn.close()
+
+    db = Database(path)
+    assert db.conn.execute("PRAGMA user_version").fetchone()[0] == 3
+    row = db.conn.execute("SELECT genres FROM artists WHERE spotify_id='a1'").fetchone()
+    assert row["genres"] is None  # 쓰레기 [] 가 초기화됨
+    assert db.artists_missing_tags() == [("a1", "A")]
     db.close()
 
 
