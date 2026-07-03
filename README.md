@@ -43,9 +43,11 @@ cp config.example.toml config.toml
 ### 3. 인증 및 동기화
 
 ```sh
-uv run mixmaster auth    # 브라우저가 열림 → Spotify 로그인/권한 동의
-uv run mixmaster sync    # 좋아요 곡 + 아티스트 장르 → data/mixmaster.db
-uv run mixmaster stats   # DB 현황
+uv run mixmaster auth      # 브라우저가 열림 → Spotify 로그인/권한 동의
+uv run mixmaster sync      # 좋아요 곡 + 아티스트 태그(Last.fm) → data/mixmaster.db
+uv run mixmaster enrich    # BPM/Camelot/energy/mood 보강 (FreqBlog, 드립)
+uv run mixmaster classify  # 장르 버킷 + DJ 슬롯 분류 (config/classify.yaml 규칙)
+uv run mixmaster stats     # DB 현황
 ```
 
 `sync`는 기본이 증분 동기화(마지막 동기화 이후 새로 좋아요한 곡만 수집)이고,
