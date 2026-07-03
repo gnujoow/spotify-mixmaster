@@ -51,6 +51,7 @@ class SeqTrack:
     key_confidence: float | None
     vocal_risk: float | None
     blendability: float | None
+    genres: frozenset[str]  # 곡 단위 세부 장르 (Musicae, 폴백 FreqBlog 단일)
 
     @property
     def cam_num(self) -> int:
@@ -87,6 +88,12 @@ def build_pool(
         if r["freqblog_raw"]:
             key_conf = json.loads(r["freqblog_raw"]).get("key_confidence")
         scores = json.loads(r["musicae_scores"]) if r["musicae_scores"] else {}
+        if r.get("musicae_genres"):
+            genres = frozenset(g.lower() for g in json.loads(r["musicae_genres"]))
+        elif r.get("freqblog_genre"):
+            genres = frozenset({r["freqblog_genre"].lower()})
+        else:
+            genres = frozenset()
         pool.append(SeqTrack(
             id=r["spotify_id"], name=r["name"], artist=r["artist"] or "?",
             bucket=r["genre_bucket"], slots=track_slots,
@@ -95,6 +102,7 @@ def build_pool(
             key_confidence=key_conf,
             vocal_risk=scores.get("vocal_risk"),
             blendability=scores.get("blendability"),
+            genres=genres,
         ))
     return pool
 
@@ -166,6 +174,7 @@ def transition_cost(a: SeqTrack, b: SeqTrack, rules: dict) -> float | None:
     key_c = min(1.0 - score, 0.5) if low_conf else 1.0 - score
 
     energy_c = abs(b.energy - a.energy)
+    genre_c = genre_distance(a, b)
     blend_c = (1.0 - b.blendability) if b.blendability is not None else 0.3
     thr = rules["constraints"]["vocal_risk_threshold"]
     vocal_c = 1.0 if (
@@ -183,8 +192,20 @@ def transition_cost(a: SeqTrack, b: SeqTrack, rules: dict) -> float | None:
         bucket_pen = aff["other_penalty"]
 
     return (w["key"] * key_c + w["bpm"] * bpm_c
-            + w["energy_continuity"] * energy_c + w["blendability"] * blend_c
+            + w["energy_continuity"] * energy_c + w["genre"] * genre_c
+            + w["blendability"] * blend_c
             + w["vocal_overlap"] * vocal_c + bucket_pen)
+
+
+def genre_distance(a: SeqTrack, b: SeqTrack) -> float:
+    """곡 단위 장르 거리 0~1 — overlap coefficient(|교집합|/작은쪽 크기)의
+    보수. 태그가 많은 곡이 불리해지는 Jaccard 대신, '세부 장르 하나라도
+    공유하면 결이 통한다'는 DJ 직관에 맞는 계수를 쓴다. 한쪽이라도
+    장르가 없으면 중립 0.5."""
+    if not a.genres or not b.genres:
+        return 0.5
+    shared = len(a.genres & b.genres)
+    return 1.0 - shared / min(len(a.genres), len(b.genres))
 
 
 def curve_target(points: list[list[float]], x: float) -> float:
@@ -334,9 +355,10 @@ def render_report(seq: list[SeqTrack], rules: dict) -> str:
                 warn = " ⚠BPM"
             move = (f"{prev.camelot}→{t.camelot} {name}({score:.2f}) "
                     f"Δbpm {pct:.1f}%{warn}")
+        genres = ",".join(sorted(t.genres)[:2]) or t.bucket
         lines.append(
             f"{pos:>2}. [{t.camelot:>3} {t.bpm:5.1f} E{t.energy:.2f}] "
-            f"{t.name[:36]:38} {t.artist[:16]:16} {t.bucket:10} {move}"
+            f"{t.name[:34]:36} {t.artist[:14]:14} {genres[:24]:26} {move}"
         )
         prev = t
     avg_pct = sum(pcts) / len(pcts) if pcts else 0.0
@@ -345,6 +367,66 @@ def render_report(seq: list[SeqTrack], rules: dict) -> str:
         f"평균 Δbpm {avg_pct:.1f}%"
     )
     return "\n".join(lines)
+
+
+# ---- 기존 플레이리스트 재배열 ----
+
+_PLAYLIST_REF_RE = re.compile(r"playlist[/:]([A-Za-z0-9]+)")
+
+
+def parse_playlist_ref(ref: str) -> str:
+    """URL(open.spotify.com/playlist/..), URI(spotify:playlist:..), 순수 ID
+    모두 허용."""
+    m = _PLAYLIST_REF_RE.search(ref)
+    return m.group(1) if m else ref
+
+
+def make_reorder(
+    rows: list[dict],
+    playlist_ids: list[str],
+    rules_path: Path,
+    *,
+    curve: str | None = None,
+    seed: int | None = None,
+) -> dict:
+    """플레이리스트 곡들(부분집합 선택 없음)을 시퀀싱 규칙으로 재배열.
+
+    ordered_ids는 입력 곡 전체를 보존한다 — 배열된 곡 + (제약 때문에 못
+    이어붙인 곡) + (믹싱 데이터가 없어 배열 불가한 곡) 순. --apply가
+    파괴적이므로 곡을 잃지 않는 것이 불변 조건."""
+    rules = load_rules(rules_path)
+    curve_name = curve or rules["set"]["curve"]
+    if curve_name not in rules["curves"]:
+        raise SequenceError(
+            f"곡선 '{curve_name}'이 curves에 없습니다 "
+            f"(가능: {', '.join(rules['curves'])})"
+        )
+    points = rules["curves"][curve_name]
+
+    playlist_ids = list(dict.fromkeys(playlist_ids))  # 중복 제거 (순서 유지)
+    by_id = {r["spotify_id"]: r for r in rows}
+    known_rows = [by_id[i] for i in playlist_ids if i in by_id]
+    # 플레이리스트 멤버십이 곧 선택이므로 슬롯/버킷 필터는 무시
+    pool = build_pool(known_rows, rules, slots=[], buckets=[])
+    if len(pool) < 2:
+        raise SequenceError(
+            f"믹싱 데이터가 있는 곡이 {len(pool)}곡뿐입니다 — 재배열 불가."
+        )
+    seq = sequence_tracks(pool, len(pool), rules, points,
+                          rng=random.Random(seed))
+    placed = {t.id for t in seq}
+    leftover = [t for t in pool if t.id not in placed]
+    poolable = placed | {t.id for t in leftover}
+    unknown = [i for i in playlist_ids if i not in poolable]
+    return {
+        "tracks": seq,
+        "leftover": leftover,
+        "unknown": unknown,
+        "ordered_ids": [t.id for t in seq] + [t.id for t in leftover] + unknown,
+        "report": render_report(seq, rules),
+        "curve": curve_name,
+        "playlist_prefix": rules["set"].get("playlist_prefix", ""),
+    }
 
 
 # ---- 발행 (Phase 5) ----

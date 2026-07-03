@@ -169,3 +169,28 @@ class SpotifyClient:
                 f"/playlists/{playlist_id}/items",
                 json={"uris": uris[i : i + PLAYLIST_ADD_BATCH]},
             )
+
+    def iter_playlist_items(self, playlist_id: str) -> Iterator[dict]:
+        """플레이리스트 아이템 페이지 순회 (limit+offset, /me/tracks와 동일 패턴)."""
+        offset = 0
+        while True:
+            page = self._request(
+                "GET",
+                f"/playlists/{playlist_id}/items",
+                params={"limit": PAGE_LIMIT, "offset": offset},
+            )
+            yield page
+            if page.get("next") is None or not page.get("items"):
+                break
+            offset += PAGE_LIMIT
+
+    def replace_playlist_items(self, playlist_id: str, uris: list[str]) -> None:
+        """플레이리스트 내용을 이 순서로 통째로 교체. PUT은 100곡까지만
+        받으므로 첫 배치는 PUT(기존 내용 삭제 겸), 나머지는 POST로 이어붙인다."""
+        self._request(
+            "PUT",
+            f"/playlists/{playlist_id}/items",
+            json={"uris": uris[:PLAYLIST_ADD_BATCH]},
+        )
+        if len(uris) > PLAYLIST_ADD_BATCH:
+            self.add_playlist_items(playlist_id, uris[PLAYLIST_ADD_BATCH:])

@@ -234,6 +234,13 @@ mixmaster sequence --minutes 90 --curve wave
 mixmaster sequence --seed-track <spotify_id>   # 이 곡으로 시작 (Q11)
 mixmaster sequence --dry-run               # 리스트+전이 리포트만 (기본)
 mixmaster sequence --create "Friday Peak"  # Phase 5: 플레이리스트 생성
+
+# 기존 플레이리스트 재배열 (2026-07-04 추가) — 부분집합 선택 없이 순서만
+mixmaster resequence <ID|URL>              # dry-run
+mixmaster resequence <ID|URL> --apply      # 원본 순서 덮어쓰기
+mixmaster resequence <ID|URL> --create "이름"   # 원본 보존, 새로 생성
+# 곡 보존 불변 조건: 배열된 곡 + 제약 미달 곡 + 데이터 없는 곡(원순서) 순
+# 주의: playlist-read-private 스코프 추가로 최초 1회 재인증 필요
 ```
 
 출력은 프로토타입과 같은 **전이 리포트** (키 이동·점수·BPM Δ·에너지)

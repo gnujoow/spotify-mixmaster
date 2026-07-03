@@ -48,7 +48,7 @@ RULES = {
         "other_penalty": 0.35,
     },
     "weights": {
-        "key": 0.4, "bpm": 0.25, "energy_continuity": 0.1,
+        "key": 0.4, "bpm": 0.25, "energy_continuity": 0.1, "genre": 0.35,
         "blendability": 0.1, "vocal_overlap": 0.1, "curve": 0.6,
     },
     "search": {"beam_width": 20, "expand_per_beam": 6, "jitter": 0.0},
@@ -60,6 +60,7 @@ def track(id="t", camelot="8A", bpm=120.0, energy=0.7, artist="a",
     defaults = dict(
         name=id, slots=["peak"], duration_ms=240_000,
         key_confidence=None, vocal_risk=None, blendability=None,
+        genres=frozenset(),
     )
     defaults.update(kw)
     return SeqTrack(id=id, camelot=camelot, bpm=bpm, energy=energy,
@@ -126,7 +127,8 @@ def test_transition_seamless_bpm_costs_nothing():
     a = track(camelot="8A", bpm=120, energy=0.7)
     b = track(id="b", camelot="8A", bpm=121, energy=0.7)  # 같은 키, +0.8%
     c = transition_cost(a, b, RULES)
-    assert c == pytest.approx(0.1 * 0.3)  # blendability 중립 비용만
+    # blendability 중립(0.3) + 장르 중립(0.5)만
+    assert c == pytest.approx(0.1 * 0.3 + 0.35 * 0.5)
 
 
 # ---- min_score 하드 컷과 confidence 완화 ----
@@ -142,7 +144,7 @@ def test_low_confidence_relaxes_hard_cut():
     c = transition_cost(a, b, RULES)
     assert c is not None
     # 키 비용은 중립 상한 0.5로 캡
-    assert c <= 0.4 * 0.5 + 0.25 * 1 + 0.1 * 1 + 0.1 * 0.3 + 0.1
+    assert c <= 0.4 * 0.5 + 0.25 * 1 + 0.1 * 1 + 0.35 * 0.5 + 0.1 * 0.3 + 0.1
 
 
 # ---- vocal / bucket ----
@@ -164,6 +166,41 @@ def test_bucket_affinity_tiers():
     assert same < adjacent < other
     assert adjacent - same == pytest.approx(0.1)
     assert other - same == pytest.approx(0.35)
+
+
+# ---- 곡 단위 장르 ----
+
+def test_genre_distance_overlap_coefficient():
+    from mixmaster.sequence import genre_distance
+
+    a = track(genres=frozenset({"jazz house"}))
+    b = track(id="b", genres=frozenset(
+        {"funky house", "disco house", "nu disco", "jazz house"}))
+    assert genre_distance(a, b) == 0.0  # 작은쪽이 전부 겹침 — 결이 통함
+    c = track(id="c", genres=frozenset({"chicago house", "acid house"}))
+    assert genre_distance(a, c) == 1.0  # 겹침 없음
+    half = track(id="d", genres=frozenset({"jazz house", "acid house"}))
+    assert genre_distance(c, half) == pytest.approx(0.5)
+
+
+def test_genre_distance_neutral_when_missing():
+    from mixmaster.sequence import genre_distance
+
+    assert genre_distance(track(), track(id="b")) == 0.5
+    assert genre_distance(track(genres=frozenset({"house"})), track(id="b")) == 0.5
+
+
+def test_build_pool_parses_genres_with_freqblog_fallback():
+    rows = [
+        _row("m", musicae_genres='["Funky House", "Disco House"]'),
+        _row("f", freqblog_genre="R&B/Soul"),
+        _row("none"),
+    ]
+    pool = build_pool(rows, RULES)
+    by_id = {t.id: t for t in pool}
+    assert by_id["m"].genres == frozenset({"funky house", "disco house"})
+    assert by_id["f"].genres == frozenset({"r&b/soul"})
+    assert by_id["none"].genres == frozenset()
 
 
 # ---- 곡선 ----
@@ -258,7 +295,8 @@ def _row(id="t1", **kw):
         spotify_id=id, name=id, duration_ms=240_000, artist="a",
         genre_bucket="house", dj_slots='["peak"]',
         bpm=120.0, camelot="8A", energy=0.7,
-        freqblog_raw=None, musicae_scores=None,
+        freqblog_raw=None, freqblog_genre=None,
+        musicae_scores=None, musicae_genres=None,
     )
     row.update(kw)
     return row
@@ -294,6 +332,50 @@ def test_load_rules_validates_sections(tmp_path):
     p.write_text(yaml.dump({"set": {}}))
     with pytest.raises(SequenceError):
         load_rules(p)
+
+
+# ---- 기존 플레이리스트 재배열 ----
+
+def test_parse_playlist_ref_forms():
+    from mixmaster.sequence import parse_playlist_ref
+
+    pid = "37i9dQZF1DXcBWIGoYBM5M"
+    assert parse_playlist_ref(pid) == pid
+    assert parse_playlist_ref(f"spotify:playlist:{pid}") == pid
+    assert parse_playlist_ref(
+        f"https://open.spotify.com/playlist/{pid}?si=abc123"
+    ) == pid
+
+
+def test_make_reorder_preserves_all_tracks(tmp_path):
+    from mixmaster.sequence import make_reorder
+
+    rules_file = tmp_path / "seq.yaml"
+    rules_file.write_text(yaml.dump(RULES))
+    rows = [
+        _row(f"t{i}", camelot=f"{i % 12 + 1}A", bpm=120 + (i % 4), artist=f"a{i}")
+        for i in range(8)
+    ] + [_row("noaxes", bpm=None)]
+    # 중복 + DB에 없는 곡 + 축 없는 곡이 섞인 플레이리스트
+    playlist = ["t3", "t1", "t1", "t5", "ghost", "noaxes", "t0", "t2", "t7"]
+    r = make_reorder(rows, playlist, rules_file, seed=1)
+    # 곡을 잃지 않는다 — 중복만 제거된 전체가 정확히 한 번씩
+    assert sorted(r["ordered_ids"]) == sorted(set(playlist))
+    # 배열 불가한 곡들은 맨 뒤
+    assert r["ordered_ids"][-2:] == ["ghost", "noaxes"] or \
+        set(r["ordered_ids"][-2:]) == {"ghost", "noaxes"}
+    assert set(r["unknown"]) == {"ghost", "noaxes"}
+    # 배열된 곡들은 재배열됨 (풀 6곡 전부)
+    assert len(r["tracks"]) + len(r["leftover"]) == 6
+
+
+def test_make_reorder_too_small_pool_raises(tmp_path):
+    from mixmaster.sequence import make_reorder
+
+    rules_file = tmp_path / "seq.yaml"
+    rules_file.write_text(yaml.dump(RULES))
+    with pytest.raises(SequenceError):
+        make_reorder([_row("t1")], ["t1", "ghost"], rules_file)
 
 
 # ---- 발행 (Phase 5) ----

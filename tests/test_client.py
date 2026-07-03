@@ -205,3 +205,37 @@ def test_pagination_iterates_until_next_is_none():
     got = list(make_client(handler).iter_saved_track_pages())
     assert len(got) == 2
     assert offsets == [0, 50]
+
+
+def test_replace_playlist_items_put_then_post_batches():
+    # PUT은 100곡까지 — 첫 100곡은 PUT(교체), 나머지는 POST로 이어붙인다
+    import json as json_mod
+
+    calls = []
+
+    def handler(request):
+        calls.append((request.method, json_mod.loads(request.content)["uris"]))
+        return httpx.Response(200, json={})
+
+    uris = [f"spotify:track:t{i}" for i in range(250)]
+    make_client(handler).replace_playlist_items("pl1", uris)
+    assert [(m, len(u)) for m, u in calls] == [
+        ("PUT", 100), ("POST", 100), ("POST", 50)
+    ]
+    assert calls[0][1][0] == "spotify:track:t0"
+    assert calls[2][1][-1] == "spotify:track:t249"
+
+
+def test_iter_playlist_items_pages_until_next_is_null():
+    def handler(request):
+        offset = int(request.url.params["offset"])
+        if offset == 0:
+            return httpx.Response(
+                200, json={"items": [{"track": {"id": "a"}}], "next": "..."}
+            )
+        return httpx.Response(
+            200, json={"items": [{"track": {"id": "b"}}], "next": None}
+        )
+
+    pages = list(make_client(handler).iter_playlist_items("pl1"))
+    assert len(pages) == 2

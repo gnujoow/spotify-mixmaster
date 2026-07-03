@@ -78,6 +78,26 @@ def main() -> None:
         help="결과를 이 이름의 비공개 Spotify 플레이리스트로 생성 "
              "(토큰이 있는 곳 — 운영은 Pi — 에서 실행할 것)",
     )
+    p_res = sub.add_parser(
+        "resequence", help="기존 플레이리스트를 시퀀싱 규칙으로 재배열"
+    )
+    p_res.add_argument("playlist", help="플레이리스트 ID, URL 또는 URI")
+    p_res.add_argument(
+        "--rules", type=Path, default=Path("config/sequence.yaml"),
+        help="시퀀싱 규칙 YAML 경로",
+    )
+    p_res.add_argument("--curve", help="에너지 곡선 이름 (YAML curves 항목)")
+    p_res.add_argument(
+        "--seed", type=int, help="난수 시드 — 지정하면 같은 조건에서 같은 순서"
+    )
+    p_res.add_argument(
+        "--apply", action="store_true",
+        help="원본 플레이리스트 순서를 덮어씀 (미지정 시 dry-run)",
+    )
+    p_res.add_argument(
+        "--create", metavar="NAME",
+        help="원본은 두고 이 이름의 새 플레이리스트로 생성",
+    )
     sub.add_parser("stats", help="DB 현황 출력")
     args = parser.parse_args()
 
@@ -200,6 +220,55 @@ def _run(args: argparse.Namespace) -> None:
                     )
                 url = playlist.get("external_urls", {}).get("spotify", "")
                 print(f"\n플레이리스트 생성됨: {name} {url}")
+        elif args.command == "resequence":
+            playlist_id = sequence_mod.parse_playlist_ref(args.playlist)
+            with SpotifyClient(auth) as client:
+                ids = []
+                for page in client.iter_playlist_items(playlist_id):
+                    for item in page.get("items", []):
+                        tr = item.get("track") or {}
+                        if tr.get("id") and not tr.get("is_local"):
+                            ids.append(tr["id"])
+                if not ids:
+                    raise sequence_mod.SequenceError(
+                        "플레이리스트에서 곡을 못 읽었습니다 — ID 확인, "
+                        "또는 재인증 필요 (playlist-read-private 스코프)."
+                    )
+                r = sequence_mod.make_reorder(
+                    db.tracks_for_sequence(), ids, args.rules,
+                    curve=args.curve, seed=args.seed,
+                )
+                print(
+                    f"플레이리스트 {len(ids)}곡 → 재배열 {len(r['tracks'])}곡 "
+                    f"(곡선: {r['curve']})\n"
+                )
+                print(r["report"])
+                if r["leftover"]:
+                    print(
+                        f"\n제약 안에서 못 이어붙인 {len(r['leftover'])}곡은 "
+                        "뒤에 그대로 붙입니다:"
+                    )
+                    for t in r["leftover"]:
+                        print(f"  - {t.name} — {t.artist}")
+                if r["unknown"]:
+                    print(
+                        f"\n믹싱 데이터가 없는 {len(r['unknown'])}곡은 맨 뒤에 "
+                        "원래 순서대로 붙습니다 (보강 완료 후 다시 실행하면 편입)."
+                    )
+                uris = [f"spotify:track:{i}" for i in r["ordered_ids"]]
+                if args.apply:
+                    client.replace_playlist_items(playlist_id, uris)
+                    print(f"\n적용 완료: 원본 순서를 덮어썼습니다 ({len(uris)}곡).")
+                elif args.create:
+                    name = r["playlist_prefix"] + args.create
+                    playlist = client.create_playlist(
+                        name, description="mixmaster resequence"
+                    )
+                    client.add_playlist_items(playlist["id"], uris)
+                    url = playlist.get("external_urls", {}).get("spotify", "")
+                    print(f"\n플레이리스트 생성됨: {name} {url}")
+                else:
+                    print("\n(dry-run — 적용하려면 --apply, 새로 만들려면 --create)")
         elif args.command == "stats":
             s = db.stats()
             print(f"좋아요 곡:        {s['liked_tracks']:>6}")

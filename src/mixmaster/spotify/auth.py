@@ -21,7 +21,10 @@ import httpx
 
 AUTHORIZE_URL = "https://accounts.spotify.com/authorize"
 TOKEN_URL = "https://accounts.spotify.com/api/token"
-SCOPES = "user-library-read playlist-modify-private"
+# playlist-read-private: resequence가 본인 비공개 플레이리스트를 읽는 데 필요.
+# 스코프 추가 후에는 재인증 필요 — 맥에서 `mixmaster auth` 후 tokens.json을
+# Pi로 scp (이후 맥에서 갱신 금지, refresh token 회전 충돌).
+SCOPES = "user-library-read playlist-read-private playlist-modify-private"
 AUTH_TIMEOUT_SECONDS = 300
 
 
