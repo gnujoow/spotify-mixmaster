@@ -1,0 +1,14 @@
+# cp config.example.toml config.toml 후 client_id를 채우세요.
+# client_id는 비밀값은 아니지만(PKCE) 개인 설정이므로 config.toml은 gitignore됩니다.
+
+data_dir = "data"  # SQLite DB와 토큰 저장 위치
+
+[spotify]
+client_id = ""
+redirect_port = 8888  # Spotify 대시보드의 Redirect URI 포트와 일치해야 함
+
+[enrichment]
+# 환경변수 MUSICAE_API_KEY / FREQBLOG_API_KEY가 우선한다.
+# 환경변수 대신 여기 적어도 됨 (config.toml은 gitignore되어 있음).
+# musicae_api_key = ""
+# freqblog_api_key = ""
