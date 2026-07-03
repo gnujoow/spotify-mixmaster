@@ -46,6 +46,10 @@ def main() -> None:
         default=Path("config/classify.yaml"),
         help="분류 규칙 YAML 경로",
     )
+    p_import = sub.add_parser(
+        "import-musicae", help="Apify Musicae 액터 JSON 결과를 DB에 적재"
+    )
+    p_import.add_argument("file", type=Path, help="액터 내보내기 JSON 파일")
     sub.add_parser("stats", help="DB 현황 출력")
     args = parser.parse_args()
 
@@ -116,6 +120,16 @@ def _run(args: argparse.Namespace) -> None:
                 + (f", 실패 {r['failed']}곡" if r["failed"] else "")
                 + (" — rate limit로 중단, 다음 실행에서 이어짐" if r["rate_limited"] else "")
             )
+        elif args.command == "import-musicae":
+            from .enrichment.musicae import import_file
+
+            r = import_file(db, args.file)
+            print(
+                f"임포트 완료: {r['imported']}곡"
+                + (f", 좋아요 목록 밖 {r['unmatched']}곡" if r["unmatched"] else "")
+                + (f", 형식 불량 {r['bad']}건" if r["bad"] else "")
+            )
+            print("이제 `mixmaster classify`를 다시 돌리면 곡 단위 장르가 반영됩니다.")
         elif args.command == "classify":
             r = classify_mod.classify_all(db, args.rules)
             print(f"분류 완료: {r['total']}곡 (규칙: {args.rules})")
@@ -135,5 +149,6 @@ def _run(args: argparse.Namespace) -> None:
             print(f"보강 대기:        {s['enrichment_pending']:>6}")
             print(f"보강 실패:        {s['enrichment_failed']:>6}")
             print(f"분류됨:           {s['classified']:>6}")
+            print(f"Musicae 분석:     {s['musicae']:>6}")
     finally:
         db.close()

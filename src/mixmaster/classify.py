@@ -64,16 +64,36 @@ def slots_for(track: dict, rules: dict) -> list[str]:
     return matched
 
 
+def _features(t: dict) -> dict:
+    """슬롯 판정용 수치 축 병합 — FreqBlog 우선, 결측만 Musicae로 보충.
+    Musicae DJ 점수(warmup/peak_time/...)가 있으면 축으로 추가돼
+    YAML 슬롯 조건에서 바로 쓸 수 있다."""
+    feat = {
+        axis: t[axis] if t[axis] is not None else t.get(f"m_{axis}")
+        for axis in ("bpm", "energy", "valence", "danceability")
+    }
+    if t.get("musicae_scores"):
+        for k, v in json.loads(t["musicae_scores"]).items():
+            feat.setdefault(k, v)
+    return feat
+
+
 def classify_all(db: Database, rules_path: Path) -> dict[str, Any]:
     rules = load_rules(rules_path)
-    tracks = db.enriched_tracks_for_classify()
+    tracks = db.tracks_for_classify()
     rows = []
     bucket_counts: dict[str, int] = {}
     slot_counts: dict[str, int] = {}
     for t in tracks:
-        tag_pool = list(t["tags"]) + ([t["genre"]] if t["genre"] else [])
-        bucket = bucket_for(tag_pool, rules)
-        slots = slots_for(t, rules)
+        # 장르는 2단계: 곡 단위(Musicae genres)가 있으면 최우선,
+        # 못 정하면 아티스트 태그 + FreqBlog genre로 폴백.
+        bucket = UNCLASSIFIED
+        if t.get("musicae_genres"):
+            bucket = bucket_for(json.loads(t["musicae_genres"]), rules)
+        if bucket == UNCLASSIFIED:
+            tag_pool = list(t["tags"]) + ([t["genre"]] if t["genre"] else [])
+            bucket = bucket_for(tag_pool, rules)
+        slots = slots_for(_features(t), rules)
         rows.append((t["spotify_id"], bucket, json.dumps(slots)))
         bucket_counts[bucket] = bucket_counts.get(bucket, 0) + 1
         for s in slots:

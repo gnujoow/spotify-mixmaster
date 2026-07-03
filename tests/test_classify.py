@@ -112,6 +112,85 @@ def test_classify_all_writes_track_class(tmp_path):
     db.close()
 
 
+def test_classify_covers_tag_only_tracks(tmp_path):
+    # enrichment가 없어도 아티스트 태그만으로 장르 버킷은 붙는다
+    db = Database(":memory:")
+    db.upsert_track(
+        spotify_id="t1", name="S", album=None, album_id=None,
+        isrc=None, duration_ms=1, added_at="2026-07-01T00:00:00Z",
+    )
+    db.upsert_artist_stub("a1", "A1")
+    db.set_track_artists("t1", ["a1"])
+    db.set_artist_genres("a1", None, ["uk garage"])
+    rules_path = tmp_path / "rules.yaml"
+    rules_path.write_text(yaml.safe_dump(RULES, allow_unicode=True))
+
+    result = classify_all(db, rules_path)
+    assert result["buckets"] == {"garage": 1}
+    assert result["slots"] == {}  # 수치가 없으니 슬롯은 없음
+    db.close()
+
+
+def test_musicae_track_genres_beat_artist_tags(tmp_path):
+    # 아티스트 태그는 house지만 이 곡(리믹스)의 Musicae 장르는 garage —
+    # 곡 단위가 이긴다
+    db = Database(":memory:")
+    db.upsert_track(
+        spotify_id="t1", name="S", album=None, album_id=None,
+        isrc=None, duration_ms=1, added_at="2026-07-01T00:00:00Z",
+    )
+    db.upsert_artist_stub("a1", "A1")
+    db.set_track_artists("t1", ["a1"])
+    db.set_artist_genres("a1", None, ["deep house"])
+    db.upsert_musicae(
+        "t1",
+        {"genres": json.dumps(["uk garage"]),
+         "scores": json.dumps({"peak_time": 0.9}), "energy": 0.7, "bpm": 133.0},
+        raw="{}", imported_at="2026-07-04T00:00:00Z",
+    )
+    rules = {
+        "genre_buckets": RULES["genre_buckets"],
+        "dj_slots": {"peak": {"peak_time": [0.7, 1.01]}},  # DJ 점수를 축으로 사용
+    }
+    rules_path = tmp_path / "rules.yaml"
+    rules_path.write_text(yaml.safe_dump(rules, allow_unicode=True))
+
+    result = classify_all(db, rules_path)
+    assert result["buckets"] == {"garage": 1}
+    assert result["slots"] == {"peak": 1}  # musicae 점수 축으로 슬롯 판정
+    db.close()
+
+
+def test_freqblog_numbers_win_over_musicae(tmp_path):
+    # 같은 축이 양쪽에 있으면 FreqBlog(신뢰 축)가 우선
+    db = Database(":memory:")
+    db.upsert_track(
+        spotify_id="t1", name="S", album=None, album_id=None,
+        isrc=None, duration_ms=1, added_at="2026-07-01T00:00:00Z",
+    )
+    db.store_enrichment(
+        "t1", "freqblog", {"bpm": 100.0, "energy": 0.3},
+        raw="{}", fetched_at="2026-07-03T00:00:00Z",
+    )
+    db.upsert_musicae(
+        "t1", {"bpm": 200.0, "energy": 0.9, "valence": 0.8},
+        raw="{}", imported_at="2026-07-04T00:00:00Z",
+    )
+    rules = {
+        "genre_buckets": {"x": []},
+        "dj_slots": {
+            "slow": {"bpm": [90, 110]},          # freqblog bpm 100이 매치돼야 함
+            "bright": {"valence": [0.7, 1.01]},  # freqblog에 없는 축은 musicae로 보충
+        },
+    }
+    rules_path = tmp_path / "rules.yaml"
+    rules_path.write_text(yaml.safe_dump(rules, allow_unicode=True))
+
+    result = classify_all(db, rules_path)
+    assert result["slots"] == {"slow": 1, "bright": 1}
+    db.close()
+
+
 def test_classify_requires_valid_rules(tmp_path):
     bad = tmp_path / "bad.yaml"
     bad.write_text("just_a_list: [1,2]")

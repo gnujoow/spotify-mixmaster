@@ -4,7 +4,7 @@ import sqlite3
 import httpx
 import pytest
 
-from mixmaster.db import Database, _SCHEMA_V1
+from mixmaster.db import LATEST_SCHEMA_VERSION, Database, _SCHEMA_V1
 from mixmaster.enrich import MAX_ATTEMPTS, enrich_pending
 from mixmaster.enrichment.base import (
     EnrichmentAdapter,
@@ -210,7 +210,7 @@ def test_second_connection_does_not_remigrate(tmp_path):
     path = tmp_path / "m.db"
     db1 = Database(path)
     db2 = Database(path)  # 재마이그레이션을 시도하면 CREATE TABLE이 터진다
-    assert db2.conn.execute("PRAGMA user_version").fetchone()[0] == 3
+    assert db2.conn.execute("PRAGMA user_version").fetchone()[0] == LATEST_SCHEMA_VERSION
     db1.close()
     db2.close()
 
@@ -227,7 +227,7 @@ def test_v1_db_migrates_to_latest(tmp_path):
     conn.close()
 
     db = Database(path)
-    assert db.conn.execute("PRAGMA user_version").fetchone()[0] == 3
+    assert db.conn.execute("PRAGMA user_version").fetchone()[0] == LATEST_SCHEMA_VERSION
     row = db.conn.execute("SELECT enrich_attempts FROM tracks").fetchone()
     assert row["enrich_attempts"] == 0  # 새 컬럼이 기본값으로 붙음
     db.conn.execute("SELECT * FROM enrichment").fetchall()  # 테이블 존재
@@ -254,7 +254,7 @@ def test_v2_db_migration_wipes_dead_spotify_genres(tmp_path):
     conn.close()
 
     db = Database(path)
-    assert db.conn.execute("PRAGMA user_version").fetchone()[0] == 3
+    assert db.conn.execute("PRAGMA user_version").fetchone()[0] == LATEST_SCHEMA_VERSION
     row = db.conn.execute("SELECT genres FROM artists WHERE spotify_id='a1'").fetchone()
     assert row["genres"] is None  # 쓰레기 [] 가 초기화됨
     assert db.artists_missing_tags() == [("a1", "A")]

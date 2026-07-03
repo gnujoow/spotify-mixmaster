@@ -80,6 +80,31 @@ CREATE TABLE track_class (
 UPDATE artists SET genres = NULL
 """
 
+# Musicae DJ 분석 (Apify 액터 일괄 실행 결과를 import-musicae로 적재).
+# FreqBlog(enrichment)와 별도 테이블 — 곡 단위 장르와 DJ 점수 9종이 핵심.
+_SCHEMA_V4 = """
+CREATE TABLE musicae (
+    track_id TEXT PRIMARY KEY REFERENCES tracks(spotify_id) ON DELETE CASCADE,
+    bpm REAL,
+    camelot TEXT,
+    open_key TEXT,
+    key_int INTEGER,
+    mode TEXT,
+    energy REAL,
+    danceability REAL,
+    valence REAL,
+    genres TEXT,
+    scores TEXT,
+    mood TEXT,
+    mood_vector TEXT,
+    raw TEXT NOT NULL,
+    imported_at TEXT NOT NULL
+)
+"""
+
+LATEST_SCHEMA_VERSION = 4
+_MIGRATIONS = (_SCHEMA_V1, _SCHEMA_V2, _SCHEMA_V3, _SCHEMA_V4)
+
 
 class Database:
     def __init__(self, path: Path | str):
@@ -101,7 +126,7 @@ class Database:
         # 상태(테이블은 있는데 user_version은 그대로)로 남는다. 명시적
         # 트랜잭션으로 스키마 변경과 버전 갱신을 원자적으로 묶고,
         # BEGIN IMMEDIATE + 버전 재확인으로 동시 실행도 안전하게 한다.
-        for target, script in enumerate((_SCHEMA_V1, _SCHEMA_V2, _SCHEMA_V3), start=1):
+        for target, script in enumerate(_MIGRATIONS, start=1):
             if self.conn.execute("PRAGMA user_version").fetchone()[0] >= target:
                 continue
             self.conn.execute("BEGIN IMMEDIATE")
@@ -294,13 +319,45 @@ class Database:
             (track_id,),
         )
 
+    # ---- Musicae (Apify 일괄 분석) ----
+
+    def upsert_musicae(self, track_id: str, fields: dict, raw: str, imported_at: str) -> None:
+        cols = (
+            "bpm", "camelot", "open_key", "key_int", "mode",
+            "energy", "danceability", "valence",
+            "genres", "scores", "mood", "mood_vector",
+        )
+        values = [track_id] + [fields.get(c) for c in cols] + [raw, imported_at]
+        placeholders = ", ".join("?" for _ in values)
+        self.conn.execute(
+            f"""INSERT OR REPLACE INTO musicae
+                    (track_id, {', '.join(cols)}, raw, imported_at)
+                VALUES ({placeholders})""",
+            values,
+        )
+
+    def liked_track_ids(self) -> set[str]:
+        rows = self.conn.execute(
+            "SELECT spotify_id FROM tracks WHERE is_liked = 1"
+        ).fetchall()
+        return {r["spotify_id"] for r in rows}
+
     # ---- 분류 (Phase 3) ----
 
-    def enriched_tracks_for_classify(self) -> list[dict]:
-        """분류 입력: 보강 수치 + FreqBlog genre + 아티스트 태그(전 아티스트 병합)."""
+    def tracks_for_classify(self) -> list[dict]:
+        """분류 입력: 좋아요 전 곡 + 가진 데이터 전부 (없는 축은 NULL).
+
+        아티스트 태그만 있어도 장르 버킷은 가능하므로 enrichment가 없는
+        곡도 포함한다. FreqBlog(e)와 Musicae(m)가 둘 다 있으면 수치는
+        FreqBlog 우선(신뢰 축 결정), 결측만 Musicae로 보충한다."""
         rows = self.conn.execute(
-            """SELECT t.spotify_id, e.bpm, e.energy, e.valence, e.danceability, e.genre
-               FROM tracks t JOIN enrichment e ON e.track_id = t.spotify_id
+            """SELECT t.spotify_id, e.bpm, e.energy, e.valence, e.danceability, e.genre,
+                      m.bpm AS m_bpm, m.energy AS m_energy, m.valence AS m_valence,
+                      m.danceability AS m_danceability,
+                      m.genres AS musicae_genres, m.scores AS musicae_scores
+               FROM tracks t
+               LEFT JOIN enrichment e ON e.track_id = t.spotify_id
+               LEFT JOIN musicae m ON m.track_id = t.spotify_id
                WHERE t.is_liked = 1"""
         ).fetchall()
         tag_rows = self.conn.execute(
@@ -367,4 +424,5 @@ class Database:
                 "SELECT COUNT(*) FROM tracks WHERE is_liked = 1 AND enrichment_status = 'failed'"
             ),
             "classified": one("SELECT COUNT(*) FROM track_class"),
+            "musicae": one("SELECT COUNT(*) FROM musicae"),
         }

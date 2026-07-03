@@ -2,7 +2,7 @@ import json
 
 import pytest
 
-from mixmaster.db import Database
+from mixmaster.db import LATEST_SCHEMA_VERSION, Database
 
 
 @pytest.fixture
@@ -88,4 +88,4 @@ def test_set_track_artists_replaces(db):
 
 def test_migration_reaches_latest_version(db):
     version = db.conn.execute("PRAGMA user_version").fetchone()[0]
-    assert version == 3
+    assert version == LATEST_SCHEMA_VERSION
