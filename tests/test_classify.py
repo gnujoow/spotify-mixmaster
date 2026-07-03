@@ -29,8 +29,23 @@ def test_bucket_first_match_wins_in_yaml_order():
     assert bucket_for(["k-pop"], RULES) == "k"
 
 
-def test_bucket_substring_match():
-    assert bucket_for(["deep house classics"], RULES) == "house"
+def test_bucket_word_boundary_match():
+    assert bucket_for(["deep house classics"], RULES) == "house"  # 단어로 포함 → 매치
+
+
+def test_bucket_no_partial_word_false_positive():
+    # 'electro' 키워드가 'electronic'에, 'rap'이 'trap'에 걸리면 안 됨
+    rules = {
+        "genre_buckets": {
+            "techno_etc": ["techno", "electro"],
+            "hiphop": ["rap"],
+            "pop": ["electronic"],
+        },
+        "dj_slots": {},
+    }
+    assert bucket_for(["electronic"], rules) == "pop"
+    assert bucket_for(["trap"], rules) == UNCLASSIFIED
+    assert bucket_for(["electro swing"], rules) == "techno_etc"
 
 
 def test_bucket_falls_back_to_etc():

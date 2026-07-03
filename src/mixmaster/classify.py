@@ -13,6 +13,7 @@ YAML + enrichment 데이터에서 track_class 테이블을 통째로 재계산�
 from __future__ import annotations
 
 import json
+import re
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -31,13 +32,19 @@ def load_rules(path: Path) -> dict:
     return rules
 
 
+def _kw_matches(kw: str, tag: str) -> bool:
+    """단어 경계 매칭 — 'electro'가 'electronic'에, 'rap'이 'trap'에
+    걸리는 부분 문자열 오탐을 막는다. 'house'는 'deep house'에 매치됨."""
+    return re.search(rf"(?<![a-z0-9]){re.escape(kw)}(?![a-z0-9])", tag) is not None
+
+
 def bucket_for(tags: list[str], rules: dict) -> str:
     """태그 풀에서 첫 매치 버킷. YAML에 적힌 순서가 우선순위."""
     pool = [t.lower() for t in tags if t]
     for bucket, keywords in rules["genre_buckets"].items():
         for kw in keywords or []:
             kw = kw.lower()
-            if any(kw in tag for tag in pool):
+            if any(_kw_matches(kw, tag) for tag in pool):
                 return bucket
     return UNCLASSIFIED
 
