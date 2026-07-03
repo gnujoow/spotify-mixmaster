@@ -385,6 +385,33 @@ class Database:
         )
         self.conn.commit()
 
+    # ---- 시퀀싱 (Phase 4) ----
+
+    def tracks_for_sequence(self) -> list[dict]:
+        """시퀀싱 입력: 좋아요 곡 + 버킷/슬롯 + 믹싱 축 + 대표 아티스트.
+
+        수치 축은 classify와 동일하게 FreqBlog 우선, 결측만 Musicae 보충.
+        key_confidence는 FreqBlog raw에만 있어 raw를 그대로 넘긴다
+        (호출측에서 파싱 — 컬럼 추가 마이그레이션보다 싸다)."""
+        rows = self.conn.execute(
+            """SELECT t.spotify_id, t.name, t.duration_ms,
+                      a.name AS artist,
+                      tc.genre_bucket, tc.dj_slots,
+                      COALESCE(e.bpm, m.bpm) AS bpm,
+                      COALESCE(e.camelot, m.camelot) AS camelot,
+                      COALESCE(e.energy, m.energy) AS energy,
+                      e.raw AS freqblog_raw, m.scores AS musicae_scores
+               FROM tracks t
+               JOIN track_class tc ON tc.track_id = t.spotify_id
+               LEFT JOIN enrichment e ON e.track_id = t.spotify_id
+               LEFT JOIN musicae m ON m.track_id = t.spotify_id
+               LEFT JOIN track_artists ta
+                      ON ta.track_id = t.spotify_id AND ta.position = 0
+               LEFT JOIN artists a ON a.spotify_id = ta.artist_id
+               WHERE t.is_liked = 1"""
+        ).fetchall()
+        return [dict(r) for r in rows]
+
     # ---- meta ----
 
     def get_meta(self, key: str) -> str | None:

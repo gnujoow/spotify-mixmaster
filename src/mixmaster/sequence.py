@@ -1,0 +1,407 @@
+"""Phase 4: 시퀀싱 엔진 — 빔 서치로 DJ 셋 트랙리스트 생성.
+
+규칙은 config/sequence.yaml (사용자 편집 대상). 설계 근거는
+docs/phase4-design.md. 곡=노드, 전이 비용(키/BPM/에너지/blend/버킷) +
+위치 비용(에너지 곡선 목표 편차)을 합산하며 위치별 빔 서치로 탐색한다.
+결정론이 필요하면 --seed로 지터를 고정한다.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import random
+import re
+from dataclasses import dataclass
+from pathlib import Path
+
+import yaml
+
+from .db import Database
+
+_CAMELOT_RE = re.compile(r"^([1-9]|1[0-2])[AB]$")
+
+
+class SequenceError(Exception):
+    pass
+
+
+def load_rules(path: Path) -> dict:
+    rules = yaml.safe_load(path.read_text())
+    required = ("set", "curves", "pool", "transitions", "constraints",
+                "bucket_affinity", "weights", "search")
+    if not isinstance(rules, dict) or any(k not in rules for k in required):
+        raise SequenceError(f"규칙 파일에 {'/'.join(required)}가 필요합니다: {path}")
+    return rules
+
+
+# ---- 풀 구성 ----
+
+@dataclass
+class SeqTrack:
+    id: str
+    name: str
+    artist: str
+    bucket: str
+    slots: list[str]
+    bpm: float
+    camelot: str
+    energy: float
+    duration_ms: int
+    key_confidence: float | None
+    vocal_risk: float | None
+    blendability: float | None
+
+    @property
+    def cam_num(self) -> int:
+        return int(self.camelot[:-1])
+
+    @property
+    def cam_letter(self) -> str:
+        return self.camelot[-1]
+
+
+def build_pool(
+    rows: list[dict],
+    rules: dict,
+    *,
+    slots: list[str] | None = None,
+    buckets: list[str] | None = None,
+) -> list[SeqTrack]:
+    """DB 행 → 필터링된 시퀀싱 풀. slots/buckets가 None이면 YAML 값 사용."""
+    slots = slots if slots is not None else rules["pool"].get("slots") or []
+    buckets = buckets if buckets is not None else rules["pool"].get("buckets") or []
+    require_axes = rules["pool"].get("require_mixing_axes", True)
+    pool = []
+    for r in rows:
+        if r["bpm"] is None or r["energy"] is None or not r["camelot"] \
+                or not _CAMELOT_RE.match(r["camelot"]):
+            if require_axes:
+                continue
+        track_slots = json.loads(r["dj_slots"])
+        if slots and not set(slots) & set(track_slots):
+            continue
+        if buckets and r["genre_bucket"] not in buckets:
+            continue
+        key_conf = None
+        if r["freqblog_raw"]:
+            key_conf = json.loads(r["freqblog_raw"]).get("key_confidence")
+        scores = json.loads(r["musicae_scores"]) if r["musicae_scores"] else {}
+        pool.append(SeqTrack(
+            id=r["spotify_id"], name=r["name"], artist=r["artist"] or "?",
+            bucket=r["genre_bucket"], slots=track_slots,
+            bpm=r["bpm"], camelot=r["camelot"], energy=r["energy"],
+            duration_ms=r["duration_ms"] or 240_000,
+            key_confidence=key_conf,
+            vocal_risk=scores.get("vocal_risk"),
+            blendability=scores.get("blendability"),
+        ))
+    return pool
+
+
+# ---- Camelot ----
+
+def camelot_move(a: SeqTrack, b: SeqTrack) -> tuple[int, bool]:
+    """(시계방향 정규화 거리 -5..6, 레터 전환 여부)."""
+    d = (b.cam_num - a.cam_num) % 12
+    if d > 6:
+        d -= 12
+    return d, a.cam_letter != b.cam_letter
+
+
+def move_name(a_letter: str, d: int, flip: bool) -> str | None:
+    """이동 이름 — YAML scores의 키. 이름 없는 이동은 None (점수 0).
+
+    대각선은 방향성이 있다 (B→A는 +1, A→B는 -1만 호환).
+    병행 장/단조도 방향성 (A→B +3, B→A -3). +7 부스트는 정규화하면 -5."""
+    if not flip:
+        return {0: "same", 1: "up1", -1: "down1", 2: "boost2",
+                -2: "drop2", -5: "boost7", 4: "mediant"}.get(d)
+    if d == 0:
+        return "relative"
+    if (a_letter, d) in {("B", 1), ("A", -1)}:
+        return "diagonal"
+    if (a_letter, d) in {("A", 3), ("B", -3)}:
+        return "parallel"
+    return None
+
+
+def camelot_score(a: SeqTrack, b: SeqTrack, cam_cfg: dict) -> float:
+    d, flip = camelot_move(a, b)
+    name = move_name(a.cam_letter, d, flip)
+    return cam_cfg["scores"].get(name, 0.0) if name else 0.0
+
+
+def is_boost(a: SeqTrack, b: SeqTrack) -> bool:
+    d, flip = camelot_move(a, b)
+    return not flip and d in (2, -5)  # +2, +7
+
+
+# ---- 비용 ----
+
+def bpm_delta_pct(a: SeqTrack, b: SeqTrack, allow_half_double: bool) -> float:
+    """전이에 필요한 최소 템포 조정률(%). half/double 매칭 포함."""
+    mults = (1.0, 0.5, 2.0) if allow_half_double else (1.0,)
+    return min(abs(b.bpm * m - a.bpm) / a.bpm * 100 for m in mults)
+
+
+def transition_cost(a: SeqTrack, b: SeqTrack, rules: dict) -> float | None:
+    """인접 곡 전이 비용. None이면 금지된 전이."""
+    cam_cfg = rules["transitions"]["camelot"]
+    bpm_cfg = rules["transitions"]["bpm"]
+    w = rules["weights"]
+
+    pct = bpm_delta_pct(a, b, bpm_cfg["allow_half_double"])
+    if pct > bpm_cfg["max_pct"]:
+        return None
+    seamless = bpm_cfg["seamless_pct"]
+    bpm_c = max(0.0, (pct - seamless) / (bpm_cfg["max_pct"] - seamless))
+
+    score = camelot_score(a, b, cam_cfg)
+    conf = min(a.key_confidence if a.key_confidence is not None else 1.0,
+               b.key_confidence if b.key_confidence is not None else 1.0)
+    low_conf = conf < cam_cfg["confidence_floor"]
+    if score < cam_cfg["min_score"] and not low_conf:
+        return None  # 하드 컷 — 단 키를 신뢰 못 하면 금지 대신 중립 판정
+    key_c = min(1.0 - score, 0.5) if low_conf else 1.0 - score
+
+    energy_c = abs(b.energy - a.energy)
+    blend_c = (1.0 - b.blendability) if b.blendability is not None else 0.3
+    thr = rules["constraints"]["vocal_risk_threshold"]
+    vocal_c = 1.0 if (
+        a.vocal_risk is not None and b.vocal_risk is not None
+        and a.vocal_risk > thr and b.vocal_risk > thr
+    ) else 0.0
+
+    aff = rules["bucket_affinity"]
+    if a.bucket == b.bucket:
+        bucket_pen = 0.0
+    elif b.bucket in aff["groups"].get(a.bucket, []) \
+            or a.bucket in aff["groups"].get(b.bucket, []):
+        bucket_pen = aff["adjacent_penalty"]
+    else:
+        bucket_pen = aff["other_penalty"]
+
+    return (w["key"] * key_c + w["bpm"] * bpm_c
+            + w["energy_continuity"] * energy_c + w["blendability"] * blend_c
+            + w["vocal_overlap"] * vocal_c + bucket_pen)
+
+
+def curve_target(points: list[list[float]], x: float) -> float:
+    """[위치 비율, 목표 에너지] 좌표의 선형 보간."""
+    if x <= points[0][0]:
+        return points[0][1]
+    for (x0, y0), (x1, y1) in zip(points, points[1:]):
+        if x <= x1:
+            return y0 + (y1 - y0) * (x - x0) / (x1 - x0) if x1 > x0 else y1
+    return points[-1][1]
+
+
+def position_cost(t: SeqTrack, pos: int, n: int, points: list, w: dict) -> float:
+    x = pos / max(n - 1, 1)
+    return w["curve"] * abs(t.energy - curve_target(points, x))
+
+
+# ---- 빔 서치 ----
+
+@dataclass
+class _Beam:
+    seq: list[int]
+    cost: float
+    artist_last: dict[str, int]   # 아티스트 → 마지막 등장 위치
+    artist_run: int               # 마지막 아티스트 연속 길이
+    boosts: int
+
+
+def sequence_tracks(
+    pool: list[SeqTrack],
+    n: int,
+    rules: dict,
+    curve_points: list[list[float]],
+    *,
+    seed_track_id: str | None = None,
+    rng: random.Random | None = None,
+) -> list[SeqTrack]:
+    """풀에서 n곡을 골라 배열. 확장 불가능해지면 그때까지의 최선을 반환."""
+    rng = rng or random.Random()
+    w = rules["weights"]
+    cons = rules["constraints"]
+    search = rules["search"]
+    width, expand = search["beam_width"], search["expand_per_beam"]
+    jitter = search.get("jitter", 0.0)
+
+    def jit() -> float:
+        return rng.uniform(0, jitter) if jitter else 0.0
+
+    if seed_track_id is not None:
+        starts = [i for i, t in enumerate(pool) if t.id == seed_track_id]
+        if not starts:
+            raise SequenceError(
+                "시드 곡이 풀에 없습니다 — 믹싱 데이터가 없거나 슬롯/버킷 "
+                "필터에 걸렸습니다."
+            )
+    else:
+        # 시작 후보는 상위 3W에서 W개 무작위 샘플 — 지터만으로는 빔이
+        # 같은 최적해로 수렴해 실행 간 다양성이 안 생긴다 (Q12 결정)
+        ranked = sorted(
+            range(len(pool)),
+            key=lambda i: position_cost(pool[i], 0, n, curve_points, w),
+        )
+        top = ranked[:width * 3]
+        starts = rng.sample(top, min(width, len(top))) if jitter else top[:width]
+    beams = [
+        _Beam([i], position_cost(pool[i], 0, n, curve_points, w),
+              {pool[i].artist: 0}, 1, 0)
+        for i in starts
+    ]
+
+    for pos in range(1, n):
+        candidates: list[_Beam] = []
+        for b in beams:
+            last = pool[b.seq[-1]]
+            used = set(b.seq)
+            key_run = 1
+            for idx in reversed(b.seq[:-1]):
+                if pool[idx].camelot == last.camelot:
+                    key_run += 1
+                else:
+                    break
+            scored = []
+            for j, t in enumerate(pool):
+                if j in used:
+                    continue
+                if t.artist == last.artist:
+                    if b.artist_run >= cons["max_artist_run"]:
+                        continue
+                elif cons["artist_min_gap"]:
+                    seen = b.artist_last.get(t.artist)
+                    if seen is not None and pos - seen < cons["artist_min_gap"]:
+                        continue
+                boost = is_boost(last, t)
+                if boost and b.boosts >= cons["max_boost_moves"]:
+                    continue
+                tc = transition_cost(last, t, rules)
+                if tc is None:
+                    continue
+                c = tc + position_cost(t, pos, n, curve_points, w) + jit()
+                if cons["max_same_key_run"] and t.camelot == last.camelot \
+                        and key_run >= cons["max_same_key_run"]:
+                    c += 0.5
+                scored.append((c, j, boost))
+            scored.sort(key=lambda x: x[0])
+            for c, j, boost in scored[:expand]:
+                t = pool[j]
+                artist_last = dict(b.artist_last)
+                artist_last[t.artist] = pos
+                run = b.artist_run + 1 if t.artist == last.artist else 1
+                candidates.append(_Beam(
+                    b.seq + [j], b.cost + c, artist_last, run,
+                    b.boosts + (1 if boost else 0),
+                ))
+        if not candidates:
+            break  # 더 못 뻗음 — 지금까지의 최선으로
+        candidates.sort(key=lambda b: b.cost)
+        beams = candidates[:width]
+
+    best = min(beams, key=lambda b: (-len(b.seq), b.cost))
+    return [pool[i] for i in best.seq]
+
+
+# ---- 리포트 ----
+
+def render_report(seq: list[SeqTrack], rules: dict) -> str:
+    bpm_cfg = rules["transitions"]["bpm"]
+    cam_cfg = rules["transitions"]["camelot"]
+    lines = []
+    total_ms = 0
+    boosts = 0
+    pcts = []
+    prev = None
+    for pos, t in enumerate(seq, start=1):
+        total_ms += t.duration_ms
+        move = ""
+        if prev is not None:
+            d, flip = camelot_move(prev, t)
+            name = move_name(prev.cam_letter, d, flip) or "clash"
+            score = camelot_score(prev, t, cam_cfg)
+            pct = bpm_delta_pct(prev, t, bpm_cfg["allow_half_double"])
+            pcts.append(pct)
+            warn = ""
+            if is_boost(prev, t):
+                boosts += 1
+                warn = " ⚠부스트"
+            elif pct > 4:
+                warn = " ⚠BPM"
+            move = (f"{prev.camelot}→{t.camelot} {name}({score:.2f}) "
+                    f"Δbpm {pct:.1f}%{warn}")
+        lines.append(
+            f"{pos:>2}. [{t.camelot:>3} {t.bpm:5.1f} E{t.energy:.2f}] "
+            f"{t.name[:36]:38} {t.artist[:16]:16} {t.bucket:10} {move}"
+        )
+        prev = t
+    avg_pct = sum(pcts) / len(pcts) if pcts else 0.0
+    lines.append(
+        f"\n{len(seq)}곡 · {total_ms // 60000}분 · 부스트 {boosts}회 · "
+        f"평균 Δbpm {avg_pct:.1f}%"
+    )
+    return "\n".join(lines)
+
+
+# ---- 진입점 ----
+
+def make_set(
+    db: Database,
+    rules_path: Path,
+    *,
+    minutes: int | None = None,
+    tracks: int | None = None,
+    slots: list[str] | None = None,
+    buckets: list[str] | None = None,
+    curve: str | None = None,
+    seed_track_id: str | None = None,
+    seed: int | None = None,
+) -> dict:
+    """CLI 진입점: 풀 구성 → 곡 수 결정 → 탐색 → 리포트."""
+    rules = load_rules(rules_path)
+    curve_name = curve or rules["set"]["curve"]
+    if curve_name not in rules["curves"]:
+        raise SequenceError(
+            f"곡선 '{curve_name}'이 curves에 없습니다 "
+            f"(가능: {', '.join(rules['curves'])})"
+        )
+    points = rules["curves"][curve_name]
+
+    pool = build_pool(db.tracks_for_sequence(), rules, slots=slots, buckets=buckets)
+    if len(pool) < 2:
+        raise SequenceError(f"풀이 너무 작습니다 ({len(pool)}곡) — 필터를 넓히세요.")
+
+    rng = random.Random(seed)  # seed=None이면 실행마다 다름 (Q12 결정)
+
+    if tracks is not None:
+        n = min(tracks, len(pool))
+        seq = sequence_tracks(pool, n, rules, points,
+                              seed_track_id=seed_track_id, rng=rng)
+    else:
+        # 분 단위: 풀 평균으로 곡 수를 추정해 한 번 뽑고, 실제 뽑힌 곡들의
+        # 평균으로 재추정해 한 번 더 (엔진이 긴 extended mix를 선호해
+        # 사전 추정이 짧게 나오는 편향 보정)
+        target_ms = (minutes if minutes is not None
+                     else rules["set"]["minutes"]) * 60_000
+        avg_ms = sum(t.duration_ms for t in pool) / len(pool)
+        seq = []
+        for _ in range(2):
+            n = min(max(2, round(target_ms / avg_ms)), len(pool))
+            seq = sequence_tracks(pool, n, rules, points,
+                                  seed_track_id=seed_track_id,
+                                  rng=random.Random(seed) if seed is not None else rng)
+            actual_avg = sum(t.duration_ms for t in seq) / len(seq)
+            if abs(actual_avg - avg_ms) < avg_ms * 0.05:
+                break
+            avg_ms = actual_avg
+    return {
+        "tracks": seq,
+        "report": render_report(seq, rules),
+        "pool_size": len(pool),
+        "requested": n,
+        "curve": curve_name,
+    }

@@ -1,0 +1,304 @@
+import random
+
+import pytest
+import yaml
+
+from mixmaster.sequence import (
+    SeqTrack,
+    SequenceError,
+    bpm_delta_pct,
+    build_pool,
+    camelot_move,
+    camelot_score,
+    curve_target,
+    is_boost,
+    load_rules,
+    move_name,
+    sequence_tracks,
+    transition_cost,
+)
+
+RULES = {
+    "set": {"minutes": 90, "curve": "classic"},
+    "curves": {
+        "classic": [[0.0, 0.45], [0.66, 0.95], [1.0, 0.55]],
+        "flat": [[0.0, 0.75], [1.0, 0.75]],
+    },
+    "pool": {"slots": [], "buckets": [], "require_mixing_axes": True},
+    "transitions": {
+        "camelot": {
+            "scores": {
+                "same": 1.0, "up1": 0.9, "down1": 0.9, "relative": 0.85,
+                "diagonal": 0.7, "boost2": 0.55, "drop2": 0.45,
+                "boost7": 0.4, "parallel": 0.3, "mediant": 0.15,
+            },
+            "min_score": 0.4,
+            "confidence_floor": 0.5,
+        },
+        "bpm": {"seamless_pct": 2, "max_pct": 6, "allow_half_double": True},
+    },
+    "constraints": {
+        "max_artist_run": 3, "artist_min_gap": 0,
+        "max_boost_moves": 4, "max_same_key_run": 0,
+        "vocal_risk_threshold": 0.6,
+    },
+    "bucket_affinity": {
+        "groups": {"house": ["garage"], "garage": ["house"]},
+        "adjacent_penalty": 0.1,
+        "other_penalty": 0.35,
+    },
+    "weights": {
+        "key": 0.4, "bpm": 0.25, "energy_continuity": 0.1,
+        "blendability": 0.1, "vocal_overlap": 0.1, "curve": 0.6,
+    },
+    "search": {"beam_width": 20, "expand_per_beam": 6, "jitter": 0.0},
+}
+
+
+def track(id="t", camelot="8A", bpm=120.0, energy=0.7, artist="a",
+          bucket="house", **kw):
+    defaults = dict(
+        name=id, slots=["peak"], duration_ms=240_000,
+        key_confidence=None, vocal_risk=None, blendability=None,
+    )
+    defaults.update(kw)
+    return SeqTrack(id=id, camelot=camelot, bpm=bpm, energy=energy,
+                    artist=artist, bucket=bucket, **defaults)
+
+
+# ---- Camelot 이동 ----
+
+def test_camelot_move_wraps_around_wheel():
+    assert camelot_move(track(camelot="12A"), track(camelot="1A")) == (1, False)
+    assert camelot_move(track(camelot="1A"), track(camelot="12A")) == (-1, False)
+
+
+def test_move_names_basic():
+    assert move_name("A", 0, False) == "same"
+    assert move_name("A", 1, False) == "up1"
+    assert move_name("A", -1, False) == "down1"
+    assert move_name("A", 0, True) == "relative"
+    assert move_name("A", 2, False) == "boost2"
+    assert move_name("A", -2, False) == "drop2"
+
+
+def test_boost7_is_normalized_minus5():
+    # 2A→9A = +7 = 정규화 -5
+    d, flip = camelot_move(track(camelot="2A"), track(camelot="9A"))
+    assert (d, flip) == (-5, False)
+    assert move_name("A", d, flip) == "boost7"
+    assert is_boost(track(camelot="2A"), track(camelot="9A"))
+
+
+def test_diagonal_is_directional():
+    # B→A는 +1만, A→B는 -1만 대각선
+    assert move_name("B", 1, True) == "diagonal"   # 5B→6A
+    assert move_name("A", -1, True) == "diagonal"  # 9A→8B
+    assert move_name("A", 1, True) is None         # 8A→9B는 비호환
+    assert move_name("B", -1, True) is None
+
+
+def test_parallel_is_directional():
+    assert move_name("A", 3, True) == "parallel"   # 5A→8B (같은 으뜸음)
+    assert move_name("B", -3, True) == "parallel"  # 8B→5A
+    assert move_name("A", -3, True) is None
+
+
+def test_tritone_clash_scores_zero():
+    a, b = track(camelot="8A"), track(camelot="2A")  # +6 트라이톤
+    assert camelot_score(a, b, RULES["transitions"]["camelot"]) == 0.0
+
+
+# ---- BPM ----
+
+def test_bpm_half_double_matching():
+    a, b = track(bpm=87.0), track(bpm=174.0)
+    assert bpm_delta_pct(a, b, allow_half_double=True) == 0.0
+    assert bpm_delta_pct(a, b, allow_half_double=False) == pytest.approx(100.0)
+
+
+def test_transition_forbidden_beyond_max_pct():
+    a, b = track(camelot="8A", bpm=120), track(camelot="8A", bpm=128)  # +6.7%
+    assert transition_cost(a, b, RULES) is None
+
+
+def test_transition_seamless_bpm_costs_nothing():
+    a = track(camelot="8A", bpm=120, energy=0.7)
+    b = track(id="b", camelot="8A", bpm=121, energy=0.7)  # 같은 키, +0.8%
+    c = transition_cost(a, b, RULES)
+    assert c == pytest.approx(0.1 * 0.3)  # blendability 중립 비용만
+
+
+# ---- min_score 하드 컷과 confidence 완화 ----
+
+def test_min_score_hard_cut():
+    a, b = track(camelot="8A"), track(camelot="12A")  # +4 mediant = 0.15 < 0.4
+    assert transition_cost(a, b, RULES) is None
+
+
+def test_low_confidence_relaxes_hard_cut():
+    a = track(camelot="8A", key_confidence=0.3)
+    b = track(id="b", camelot="12A")
+    c = transition_cost(a, b, RULES)
+    assert c is not None
+    # 키 비용은 중립 상한 0.5로 캡
+    assert c <= 0.4 * 0.5 + 0.25 * 1 + 0.1 * 1 + 0.1 * 0.3 + 0.1
+
+
+# ---- vocal / bucket ----
+
+def test_vocal_overlap_penalty_needs_both_risky():
+    a = track(vocal_risk=0.8)
+    b = track(id="b", vocal_risk=0.8)
+    safe = track(id="c", vocal_risk=0.2)
+    assert transition_cost(a, b, RULES) > transition_cost(a, safe, RULES)
+
+
+def test_bucket_affinity_tiers():
+    house = track(bucket="house")
+    garage = track(id="g", bucket="garage")
+    jazz = track(id="j", bucket="jazz")
+    same = transition_cost(house, track(id="h2"), RULES)
+    adjacent = transition_cost(house, garage, RULES)
+    other = transition_cost(house, jazz, RULES)
+    assert same < adjacent < other
+    assert adjacent - same == pytest.approx(0.1)
+    assert other - same == pytest.approx(0.35)
+
+
+# ---- 곡선 ----
+
+def test_curve_interpolation_and_clamp():
+    pts = [[0.0, 0.4], [0.5, 1.0], [1.0, 0.6]]
+    assert curve_target(pts, 0.0) == 0.4
+    assert curve_target(pts, 0.25) == pytest.approx(0.7)
+    assert curve_target(pts, 1.0) == 0.6
+    assert curve_target(pts, 1.5) == 0.6  # 범위 밖 클램프
+
+
+# ---- 빔 서치 제약 ----
+
+def _pool_of(n, **kw):
+    return [track(id=f"t{i}", **kw) for i in range(n)]
+
+
+def test_artist_run_cap():
+    # 같은 아티스트 8곡 + 다른 아티스트 8곡 — 연속 3곡 넘게 못 붙는다
+    pool = [track(id=f"a{i}", artist="dup") for i in range(8)] + [
+        track(id=f"b{i}", artist=f"other{i}") for i in range(8)
+    ]
+    seq = sequence_tracks(pool, 12, RULES, RULES["curves"]["flat"],
+                          rng=random.Random(1))
+    run = 1
+    for prev, cur in zip(seq, seq[1:]):
+        run = run + 1 if cur.artist == prev.artist else 1
+        assert run <= 3
+
+
+def test_artist_min_gap_when_enabled():
+    rules = {**RULES, "constraints": {**RULES["constraints"],
+                                      "max_artist_run": 1, "artist_min_gap": 3}}
+    pool = [track(id=f"a{i}", artist="dup") for i in range(5)] + [
+        track(id=f"b{i}", artist=f"other{i}") for i in range(10)
+    ]
+    seq = sequence_tracks(pool, 10, rules, RULES["curves"]["flat"],
+                          rng=random.Random(1))
+    positions = [i for i, t in enumerate(seq) if t.artist == "dup"]
+    assert all(b - a >= 3 for a, b in zip(positions, positions[1:]))
+
+
+def test_boost_moves_capped():
+    # drop2를 0으로 꺼서 +2 부스트로만 이어지는 풀을 만들면,
+    # 상한 1에서는 두 번째 부스트가 막혀 부분 셋으로 멈춰야 한다
+    cam = {**RULES["transitions"]["camelot"],
+           "scores": {**RULES["transitions"]["camelot"]["scores"], "drop2": 0.0}}
+    rules = {**RULES,
+             "constraints": {**RULES["constraints"], "max_boost_moves": 1},
+             "transitions": {**RULES["transitions"], "camelot": cam}}
+    pool = [track(id=f"t{i}", camelot=f"{(8 + 2 * i - 1) % 12 + 1}A",
+                  artist=f"a{i}") for i in range(6)]
+    seq = sequence_tracks(pool, 6, rules, RULES["curves"]["flat"],
+                          rng=random.Random(1))
+    boosts = sum(1 for a, b in zip(seq, seq[1:]) if is_boost(a, b))
+    assert boosts <= 1
+    assert len(seq) < 6  # 상한 때문에 다 못 채우고 부분 셋 반환
+
+
+def test_seed_reproducible():
+    pool = [track(id=f"t{i}", camelot=f"{i % 12 + 1}A", bpm=120 + (i % 5),
+                  energy=0.5 + (i % 5) * 0.1, artist=f"a{i}")
+            for i in range(30)]
+    rules = {**RULES, "search": {**RULES["search"], "jitter": 0.02}}
+    s1 = sequence_tracks(pool, 10, rules, RULES["curves"]["classic"],
+                         rng=random.Random(42))
+    s2 = sequence_tracks(pool, 10, rules, RULES["curves"]["classic"],
+                         rng=random.Random(42))
+    assert [t.id for t in s1] == [t.id for t in s2]
+
+
+def test_seed_track_starts_sequence():
+    pool = [track(id=f"t{i}", camelot=f"{i % 12 + 1}A", artist=f"a{i}")
+            for i in range(20)]
+    seq = sequence_tracks(pool, 5, RULES, RULES["curves"]["flat"],
+                          seed_track_id="t7", rng=random.Random(1))
+    assert seq[0].id == "t7"
+
+
+def test_seed_track_missing_raises():
+    pool = _pool_of(5)
+    with pytest.raises(SequenceError):
+        sequence_tracks(pool, 3, RULES, RULES["curves"]["flat"],
+                        seed_track_id="nope", rng=random.Random(1))
+
+
+# ---- 풀 구성 ----
+
+def _row(id="t1", **kw):
+    row = dict(
+        spotify_id=id, name=id, duration_ms=240_000, artist="a",
+        genre_bucket="house", dj_slots='["peak"]',
+        bpm=120.0, camelot="8A", energy=0.7,
+        freqblog_raw=None, musicae_scores=None,
+    )
+    row.update(kw)
+    return row
+
+
+def test_build_pool_excludes_missing_axes_and_bad_camelot():
+    rows = [
+        _row("ok"),
+        _row("nobpm", bpm=None),
+        _row("nocam", camelot=None),
+        _row("badcam", camelot="13A"),
+    ]
+    pool = build_pool(rows, RULES)
+    assert [t.id for t in pool] == ["ok"]
+
+
+def test_build_pool_filters_and_parses_confidence():
+    rows = [
+        _row("a", dj_slots='["peak","warmup"]',
+             freqblog_raw='{"key_confidence": 0.83}',
+             musicae_scores='{"vocal_risk": 0.7, "blendability": 0.5}'),
+        _row("b", dj_slots='["closer"]'),
+        _row("c", genre_bucket="jazz"),
+    ]
+    pool = build_pool(rows, RULES, slots=["peak"], buckets=["house"])
+    assert [t.id for t in pool] == ["a"]
+    assert pool[0].key_confidence == 0.83
+    assert pool[0].vocal_risk == 0.7
+
+
+def test_load_rules_validates_sections(tmp_path):
+    p = tmp_path / "seq.yaml"
+    p.write_text(yaml.dump({"set": {}}))
+    with pytest.raises(SequenceError):
+        load_rules(p)
+
+
+def test_repo_default_rules_load_and_are_consistent():
+    rules = load_rules(__import__("pathlib").Path("config/sequence.yaml"))
+    assert rules["set"]["curve"] in rules["curves"]
+    scores = rules["transitions"]["camelot"]["scores"]
+    assert scores["same"] == 1.0
+    assert rules["constraints"]["max_artist_run"] == 3

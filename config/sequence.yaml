@@ -1,0 +1,77 @@
+# 시퀀싱 규칙 — 자유롭게 수정 후 `uv run mixmaster sequence` 재실행.
+# 설계 근거·용어는 docs/phase4-design.md 참고. CLI 옵션이 set/pool을 덮어쓴다.
+#
+# 확정 결정 (2026-07-04): 90분 기본, 에너지 곡선만 사용(슬롯 아크 없음),
+# Camelot min_score 0.4 하드 컷, 부스트(+2/+7) 셋당 4회, BPM ±6%,
+# 같은 키 연속 제한 없음, 같은 아티스트 연속 3곡까지 허용(간격 제한 없음),
+# 축 없는 곡 제외, vocal_risk 사용, 실행마다 변화(--seed로 고정).
+
+set:
+  minutes: 90          # 셋 길이 (duration 합산). --tracks 지정 시 곡 수 우선
+  curve: classic       # curves 항목 이름
+
+curves:                # [위치 비율 0~1, 목표 에너지] 좌표 — 선형 보간
+  classic: [[0.0, 0.45], [0.66, 0.95], [1.0, 0.55]]   # 피크가 셋의 2/3 지점
+  linear:  [[0.0, 0.35], [1.0, 0.90]]                  # 단조 상승 (워밍업 셋)
+  wave:    [[0.0, 0.50], [0.25, 0.80], [0.45, 0.60], [0.75, 0.95], [1.0, 0.60]]
+  flat:    [[0.0, 0.75], [1.0, 0.75]]                  # 피크타임 유지
+
+pool:
+  slots: []            # track_class.dj_slots 필터 (빈 목록 = 전체)
+  buckets: []          # 허용 버킷 (빈 목록 = 전체)
+  require_mixing_axes: true   # camelot+bpm+energy 없는 곡 제외 (확정)
+
+transitions:
+  camelot:
+    scores:            # 이동 → 0~1 점수. 없는 이동은 0 (min_score에 걸려 금지)
+      same: 1.0        # 같은 키
+      up1: 0.9         # +1 도미넌트 (에너지 업)
+      down1: 0.9       # -1 서브도미넌트 (에너지 다운)
+      relative: 0.85   # 상대 장/단조 (8A<->8B)
+      diagonal: 0.7    # 대각선 — B→A는 +1, A→B는 -1 방향만
+      boost2: 0.55     # +2 에너지 부스트 (2반음)
+      drop2: 0.45      # -2 에너지 드롭
+      boost7: 0.4      # +7 부스트 (1반음) — 짧은 전환 한정
+      parallel: 0.3    # 병행 장/단조 (같은 으뜸음, A→B +3 / B→A -3)
+      mediant: 0.15    # +4 — 실험적
+    min_score: 0.4     # 이 미만 이동은 금지 (key_confidence 낮으면 완화)
+    confidence_floor: 0.5   # key_confidence < 이 값이면 키 판정을 중립화
+  bpm:
+    seamless_pct: 2    # 이내는 비용 0
+    max_pct: 6         # 하드 경계 (CDJ ±6 관례 = 1반음)
+    allow_half_double: true   # 87<->174 같은 반/배속 매칭 허용
+
+constraints:
+  max_artist_run: 3         # 같은 아티스트 연속 상한 (미니셋 허용)
+  artist_min_gap: 0         # 연속이 아닌 재등장 최소 간격 (0 = 제한 없음)
+  max_boost_moves: 4        # +2/+7 합산 셋당 상한
+  max_same_key_run: 0       # 같은 키 연속 상한 (0 = 제한 없음)
+  vocal_risk_threshold: 0.6 # 인접 두 곡 모두 초과 시 보컬 겹침 페널티
+
+bucket_affinity:            # 인접(호환) 버킷 — 그룹 밖 전환은 페널티
+  groups:
+    house:      [garage, disco_funk, techno_etc]
+    garage:     [house, techno_etc]
+    disco_funk: [house, soul_rnb, jazz, pop]
+    soul_rnb:   [disco_funk, hiphop, jazz]
+    hiphop:     [soul_rnb, k]
+    jazz:       [soul_rnb, disco_funk]
+    k:          [pop, hiphop]
+    pop:        [k, disco_funk, band]
+    band:       [pop]
+    techno_etc: [house, garage]
+  adjacent_penalty: 0.10    # 인접 버킷 전환
+  other_penalty: 0.35       # 그 외 전환 (etc 포함)
+
+weights:                    # 비용 성분 배합 (합이 1일 필요 없음)
+  key: 0.40
+  bpm: 0.25
+  energy_continuity: 0.10   # 인접 곡 에너지 연속성
+  blendability: 0.10        # Musicae 점수 (없으면 중립 0.3)
+  vocal_overlap: 0.10
+  curve: 0.60               # 에너지 곡선 목표 편차 (위치 비용)
+
+search:
+  beam_width: 40
+  expand_per_beam: 8
+  jitter: 0.05              # 실행 간 다양성 (0 = 항상 같은 셋, --seed로 고정)

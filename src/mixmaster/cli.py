@@ -8,6 +8,7 @@ from pathlib import Path
 
 from . import classify as classify_mod
 from . import enrich as enrich_mod
+from . import sequence as sequence_mod
 from . import sync as sync_mod
 from .config import ConfigError, load_config
 from .db import Database
@@ -50,12 +51,37 @@ def main() -> None:
         "import-musicae", help="Apify Musicae 액터 JSON 결과를 DB에 적재"
     )
     p_import.add_argument("file", type=Path, help="액터 내보내기 JSON 파일")
+    p_seq = sub.add_parser(
+        "sequence", help="DJ 셋 트랙리스트 생성 (YAML 규칙 기반, dry-run)"
+    )
+    p_seq.add_argument(
+        "--rules", type=Path, default=Path("config/sequence.yaml"),
+        help="시퀀싱 규칙 YAML 경로",
+    )
+    p_seq.add_argument("--minutes", type=int, help="셋 길이 (분, 기본은 YAML)")
+    p_seq.add_argument("--tracks", type=int, help="곡 수 지정 (--minutes보다 우선)")
+    p_seq.add_argument(
+        "--slot", action="append", dest="slots",
+        help="DJ 슬롯 필터 (반복 지정 가능, 기본은 YAML)",
+    )
+    p_seq.add_argument(
+        "--bucket", action="append", dest="buckets",
+        help="장르 버킷 필터 (반복 지정 가능, 기본은 YAML)",
+    )
+    p_seq.add_argument("--curve", help="에너지 곡선 이름 (YAML curves 항목)")
+    p_seq.add_argument("--seed-track", help="이 곡(spotify id)으로 시작")
+    p_seq.add_argument(
+        "--seed", type=int, help="난수 시드 — 지정하면 같은 조건에서 같은 셋"
+    )
     sub.add_parser("stats", help="DB 현황 출력")
     args = parser.parse_args()
 
     try:
         _run(args)
-    except (ConfigError, AuthError, SpotifyAPIError, EnrichmentError, LastFmError) as e:
+    except (
+        ConfigError, AuthError, SpotifyAPIError, EnrichmentError, LastFmError,
+        sequence_mod.SequenceError,
+    ) as e:
         print(f"오류: {e}", file=sys.stderr)
         sys.exit(1)
     except KeyboardInterrupt:
@@ -140,6 +166,24 @@ def _run(args: argparse.Namespace) -> None:
             print("  DJ 슬롯 (중복 허용):")
             for slot, n in sorted(r["slots"].items(), key=lambda x: -x[1]):
                 print(f"    {slot:12} {n:>5}")
+        elif args.command == "sequence":
+            r = sequence_mod.make_set(
+                db, args.rules,
+                minutes=args.minutes, tracks=args.tracks,
+                slots=args.slots, buckets=args.buckets, curve=args.curve,
+                seed_track_id=args.seed_track, seed=args.seed,
+            )
+            print(
+                f"풀 {r['pool_size']}곡 → {len(r['tracks'])}곡 셋 "
+                f"(곡선: {r['curve']}, 규칙: {args.rules})\n"
+            )
+            print(r["report"])
+            if len(r["tracks"]) < r["requested"]:
+                print(
+                    f"\n주의: 제약 안에서 {r['requested']}곡을 못 채우고 "
+                    f"{len(r['tracks'])}곡에서 멈췄습니다 — 필터를 넓히거나 "
+                    "규칙을 완화해 보세요."
+                )
         elif args.command == "stats":
             s = db.stats()
             print(f"좋아요 곡:        {s['liked_tracks']:>6}")
