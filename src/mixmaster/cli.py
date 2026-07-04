@@ -67,7 +67,11 @@ def main() -> None:
     )
     p_seq.add_argument(
         "--bucket", action="append", dest="buckets",
-        help="장르 버킷 필터 (반복 지정 가능, 기본은 YAML)",
+        help="장르 버킷 필터 (반복 = OR, 'k+rnb'처럼 +는 교집합)",
+    )
+    p_seq.add_argument(
+        "--country", action="append", dest="countries", metavar="CC",
+        help="ISRC 등록 국가 필터 (예: KR — 반복 지정 가능)",
     )
     p_seq.add_argument("--curve", help="에너지 곡선 이름 (YAML curves 항목)")
     p_seq.add_argument("--seed-track", help="이 곡(spotify id)으로 시작")
@@ -217,7 +221,8 @@ def _run(args: argparse.Namespace) -> None:
                 results.append(sequence_mod.make_set(
                     db, args.rules,
                     minutes=args.minutes, tracks=args.tracks,
-                    slots=args.slots, buckets=args.buckets, curve=args.curve,
+                    slots=args.slots, buckets=args.buckets,
+                    countries=args.countries, curve=args.curve,
                     seed_track_id=args.seed_track, seed=seed_i,
                 ))
             if args.json:

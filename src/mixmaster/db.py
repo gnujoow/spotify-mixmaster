@@ -394,7 +394,7 @@ class Database:
         key_confidence는 FreqBlog raw에만 있어 raw를 그대로 넘긴다
         (호출측에서 파싱 — 컬럼 추가 마이그레이션보다 싸다)."""
         rows = self.conn.execute(
-            """SELECT t.spotify_id, t.name, t.duration_ms,
+            """SELECT t.spotify_id, t.name, t.duration_ms, t.isrc,
                       a.name AS artist,
                       tc.genre_bucket, tc.dj_slots,
                       COALESCE(e.bpm, m.bpm) AS bpm,

@@ -95,16 +95,21 @@ def build_pool(
     *,
     slots: list[str] | None = None,
     buckets: list[str] | None = None,
+    countries: list[str] | None = None,
 ) -> list[SeqTrack]:
     """DB 행 → 필터링된 시퀀싱 풀. slots/buckets가 None이면 YAML 값 사용.
 
-    버킷을 지정하면 genre_profiles의 해당 버킷 BPM 범위(합집합)도 적용 —
-    'dnb 셋인데 100bpm이 섞이는' 문제를 풀 단계에서 차단한다."""
+    버킷 스펙은 'k+rnb'처럼 +로 교집합(모두 보유)을 요구할 수 있고,
+    스펙 여러 개는 OR. 버킷을 지정하면 genre_profiles의 해당 버킷 BPM
+    범위도 적용 — 단, 프로파일 없는 버킷으로 매치된 곡은 안 자른다.
+    countries는 ISRC 앞 2글자(등록 국가, 예: KR) 필터 — 대략적이지만
+    태그에 안 잡히는 자국 곡을 걷어내는 데 유용하다."""
     slots = slots if slots is not None else rules["pool"].get("slots") or []
     buckets = buckets if buckets is not None else rules["pool"].get("buckets") or []
     require_axes = rules["pool"].get("require_mixing_axes", True)
     profiles = rules.get("genre_profiles") or {}
-    bpm_ranges = [profiles[b] for b in buckets if b in profiles]
+    countries = {c.upper() for c in countries} if countries else None
+    bucket_specs = [set(str(b).split("+")) for b in buckets]
     pool = []
     for r in rows:
         if r["bpm"] is None or r["energy"] is None or not r["camelot"] \
@@ -118,10 +123,23 @@ def build_pool(
         # 복수 버킷은 JSON 배열, 재분류 전 옛 데이터는 평문 문자열
         track_buckets = (json.loads(raw_bucket)
                          if raw_bucket.startswith("[") else [raw_bucket])
-        if buckets and not set(buckets) & set(track_buckets):
+        if countries and not (
+            r.get("isrc") and r["isrc"][:2].upper() in countries
+        ):
             continue
-        if bpm_ranges and not _bpm_in_profile(r["bpm"], bpm_ranges):
-            continue
+        if bucket_specs:
+            tb = set(track_buckets)
+            matched = [s for s in bucket_specs if s <= tb]
+            if not matched:
+                continue
+            # BPM 프로파일은 곡이 매치된 요청 버킷 기준 — 프로파일 없는
+            # 버킷(rnb 등)으로 들어온 곡은 다른 버킷(hiphop 70~110)의
+            # 범위에 잘리면 안 된다
+            matched_req = set().union(*matched)
+            ranges = [profiles[b] for b in matched_req if b in profiles]
+            if ranges and len(ranges) == len(matched_req) \
+                    and not _bpm_in_profile(r["bpm"], ranges):
+                continue
         fb_raw = json.loads(r["freqblog_raw"]) if r["freqblog_raw"] else None
         mu_raw = json.loads(r["musicae_raw"]) if r.get("musicae_raw") else None
         key_conf = fb_raw.get("key_confidence") if fb_raw else None
@@ -566,6 +584,7 @@ def make_set(
     tracks: int | None = None,
     slots: list[str] | None = None,
     buckets: list[str] | None = None,
+    countries: list[str] | None = None,
     curve: str | None = None,
     seed_track_id: str | None = None,
     seed: int | None = None,
@@ -580,7 +599,8 @@ def make_set(
         )
     points = rules["curves"][curve_name]
 
-    pool = build_pool(db.tracks_for_sequence(), rules, slots=slots, buckets=buckets)
+    pool = build_pool(db.tracks_for_sequence(), rules,
+                      slots=slots, buckets=buckets, countries=countries)
     if len(pool) < 2:
         raise SequenceError(f"풀이 너무 작습니다 ({len(pool)}곡) — 필터를 넓히세요.")
 

@@ -352,7 +352,7 @@ def _row(id="t1", **kw):
         spotify_id=id, name=id, duration_ms=240_000, artist="a",
         genre_bucket="house", dj_slots='["peak"]',
         bpm=120.0, camelot="8A", energy=0.7,
-        freqblog_raw=None, freqblog_genre=None,
+        isrc=None, freqblog_raw=None, freqblog_genre=None,
         musicae_scores=None, musicae_genres=None, musicae_raw=None,
     )
     row.update(kw)
@@ -407,6 +407,39 @@ def test_genre_profile_bpm_filter_with_half_double():
     assert [t.id for t in pool] == ["fit", "halftime"]
     # 프로파일 없는 버킷 요청은 BPM 필터 미적용
     assert [t.id for t in build_pool(rows, rules, buckets=["house"])] == ["nofilter"]
+
+
+def test_bucket_intersection_and_country_filter():
+    rows = [
+        _row("kr_rnb", genre_bucket='["k", "rnb"]', isrc="KRA402100001"),
+        _row("us_rnb", genre_bucket='["rnb"]', isrc="USUM72100001"),
+        _row("kr_pop", genre_bucket='["k", "pop"]', isrc="KRA402100002"),
+        _row("no_isrc", genre_bucket='["rnb"]', isrc=None),
+    ]
+    # 'k+rnb' = 두 버킷 모두 보유 (교집합)
+    assert [t.id for t in build_pool(rows, RULES, buckets=["k+rnb"])] == ["kr_rnb"]
+    # 교집합 스펙 + 일반 스펙은 OR
+    assert [t.id for t in build_pool(rows, RULES, buckets=["k+rnb", "pop"])] \
+        == ["kr_rnb", "kr_pop"]
+    # ISRC 국가 필터 (ISRC 없는 곡은 제외)
+    assert [t.id for t in build_pool(rows, RULES, countries=["kr"])] \
+        == ["kr_rnb", "kr_pop"]
+    assert [t.id for t in build_pool(
+        rows, RULES, buckets=["rnb"], countries=["KR"])] == ["kr_rnb"]
+
+
+def test_profile_not_applied_via_unprofiled_bucket():
+    # rnb+hiphop 사례: hiphop에만 프로파일(70~110)이 있어도, rnb로 매치된
+    # 미드템포 곡이 잘리면 안 된다
+    rules = {**RULES, "genre_profiles": {"hiphop": [70, 110]}}
+    rows = [
+        _row("slow_hh", genre_bucket='["hiphop"]', bpm=95.0),
+        _row("fast_hh", genre_bucket='["hiphop"]', bpm=120.0),   # 프로파일에 잘림
+        _row("mid_rnb", genre_bucket='["rnb"]', bpm=118.0),      # 살아남아야 함
+        _row("both", genre_bucket='["rnb", "hiphop"]', bpm=118.0),  # rnb 경유 생존
+    ]
+    pool = build_pool(rows, rules, buckets=["rnb", "hiphop"])
+    assert [t.id for t in pool] == ["slow_hh", "mid_rnb", "both"]
 
 
 def test_quality_floor_stops_instead_of_padding():
