@@ -116,7 +116,10 @@ class Database:
     def __init__(self, path: Path | str):
         if isinstance(path, Path):
             path.parent.mkdir(parents=True, exist_ok=True)
-        self.conn = sqlite3.connect(path)
+        # timeout 30s: sync 이중 실행 등으로 다른 프로세스가 쓰기 잠금을
+        # 쥐고 있을 때 기본 5초는 너무 짧아 바로 "database is locked"로
+        # 죽는다 (2026-07-04 Pi 실측)
+        self.conn = sqlite3.connect(path, timeout=30)
         self.conn.row_factory = sqlite3.Row
         self.conn.execute("PRAGMA foreign_keys = ON")
         self._migrate()

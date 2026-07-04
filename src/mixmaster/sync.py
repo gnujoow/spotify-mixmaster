@@ -144,12 +144,10 @@ def sync_artist_countries(mb: MusicBrainzClient, db: Database) -> dict[str, Any]
             country = mb.artist_country(name)
             # 못 찾아도 ''로 기록해 재시도 방지 (태그 수집과 동일 패턴)
             db.set_artist_country(artist_id, country or "")
-            if country:
-                found += 1
-            else:
-                unknown += 1
+            # 매 건 커밋 — 어차피 1req/s로 느려서 비용이 없고, 50건
+            # 배치는 쓰기 잠금을 ~55초 쥐어 다른 프로세스를 죽인다
+            db.commit()
             if i % 50 == 0:
-                db.commit()
                 print(f"  국가 수집: {i}/{len(missing)}")
     finally:
         db.commit()  # 오류로 끊겨도 진행분 보존
