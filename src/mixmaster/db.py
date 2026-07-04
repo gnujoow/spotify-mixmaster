@@ -122,6 +122,12 @@ class Database:
         self.conn = sqlite3.connect(path, timeout=30)
         self.conn.row_factory = sqlite3.Row
         self.conn.execute("PRAGMA foreign_keys = ON")
+        # WAL: 쓰기 중에도 읽기가 안 막히고(백필 중 sequence 가능) fsync가
+        # 줄어 Pi 스토리지에 유리. 모드는 DB 파일에 영속, synchronous는
+        # 연결마다 설정. 주의: DB를 scp로 옮길 땐 먼저
+        # `PRAGMA wal_checkpoint(TRUNCATE)` 후 복사 (-wal/-shm 잔여 방지).
+        self.conn.execute("PRAGMA journal_mode = WAL")
+        self.conn.execute("PRAGMA synchronous = NORMAL")
         self._migrate()
 
     def close(self) -> None:
