@@ -14,6 +14,7 @@ from typing import Any
 
 from .db import Database
 from .lastfm import LastFmClient
+from .musicbrainz import MusicBrainzClient
 from .spotify.client import SpotifyClient
 
 INITIAL_SYNC_DONE = "initial_sync_done"
@@ -128,3 +129,30 @@ def sync_artist_tags(lastfm: LastFmClient, db: Database) -> dict[str, Any]:
     if missing:
         print(f"  태그 수집: {tagged + empty}/{len(missing)}")
     return {"missing": len(missing), "tagged": tagged, "empty": empty}
+
+
+def sync_artist_countries(mb: MusicBrainzClient, db: Database) -> dict[str, Any]:
+    """아티스트 국가 수집 (MusicBrainz).
+
+    ISRC 등록 국가는 배급 경로를 따라가므로 국가 축은 아티스트 기준이
+    맞다 (사용자 방침, 2026-07-04). 1req/s 제한이라 최초 백필 ~35분 —
+    50명마다 커밋하고 중단 후 재실행하면 미조회분만 이어서 수집한다."""
+    missing = db.artists_missing_country()
+    found = unknown = 0
+    try:
+        for i, (artist_id, name) in enumerate(missing, 1):
+            country = mb.artist_country(name)
+            # 못 찾아도 ''로 기록해 재시도 방지 (태그 수집과 동일 패턴)
+            db.set_artist_country(artist_id, country or "")
+            if country:
+                found += 1
+            else:
+                unknown += 1
+            if i % 50 == 0:
+                db.commit()
+                print(f"  국가 수집: {i}/{len(missing)}")
+    finally:
+        db.commit()  # 오류로 끊겨도 진행분 보존
+    if missing:
+        print(f"  국가 수집: {found + unknown}/{len(missing)}")
+    return {"missing": len(missing), "found": found, "unknown": unknown}

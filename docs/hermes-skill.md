@@ -16,8 +16,8 @@ Hermes(Pi의 에이전트, xAI)가 텔레그램 요청을 받아 mixmaster CLI�
 
 CLI 옵션: `--minutes N | --tracks N`, `--bucket X`(반복 = OR,
 `k+rnb`처럼 `+`는 교집합 — "한국 R&B" = `--bucket k+rnb`),
-`--country CC`(ISRC 등록 국가, 예: `--country KR` — 태그에 안 잡히는
-자국 곡까지 포함; 국가 요청엔 버킷보다 이쪽이 정확),
+`--country CC`(아티스트 국가 기준, 예: `--country KR` — MusicBrainz
+수집값, 미수집 아티스트는 ISRC 폴백; 국가 요청엔 버킷보다 이쪽이 정확),
 `--slot X`(반복 가능), `--curve X`, `--seed-track <spotify_id>`,
 `--seed N`, `--json`, `--candidates N`, `--create "이름"`,
 `--description "문구"`.

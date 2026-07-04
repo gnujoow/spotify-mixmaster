@@ -16,6 +16,7 @@ from .db import Database
 from .enrichment.base import EnrichmentError
 from .enrichment.freqblog import FreqBlogAdapter
 from .lastfm import LastFmClient, LastFmError
+from .musicbrainz import MusicBrainzClient, MusicBrainzError
 from .spotify.auth import AuthError, SpotifyAuth
 from .spotify.client import SpotifyAPIError, SpotifyClient
 
@@ -123,7 +124,7 @@ def main() -> None:
         _run(args)
     except (
         ConfigError, AuthError, SpotifyAPIError, EnrichmentError, LastFmError,
-        sequence_mod.SequenceError,
+        MusicBrainzError, sequence_mod.SequenceError,
     ) as e:
         print(f"오류: {e}", file=sys.stderr)
         sys.exit(1)
@@ -169,6 +170,17 @@ def _run(args: argparse.Namespace) -> None:
                 print(
                     "  (Last.fm 키가 없어 아티스트 태그 수집을 건너뜁니다 — "
                     "config.toml [enrichment] lastfm_api_key 참고)"
+                )
+            if db.artists_missing_country():
+                print("아티스트 국가 수집 중 (MusicBrainz, 1req/s)...")
+                mb = MusicBrainzClient()
+                try:
+                    c = sync_mod.sync_artist_countries(mb, db)
+                finally:
+                    mb.close()
+                summary += (
+                    f" / 아티스트 국가 {c['found']}명"
+                    + (f" (불명 {c['unknown']}명)" if c["unknown"] else "")
                 )
             print(summary)
         elif args.command == "enrich":

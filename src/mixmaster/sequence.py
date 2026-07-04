@@ -123,10 +123,16 @@ def build_pool(
         # 복수 버킷은 JSON 배열, 재분류 전 옛 데이터는 평문 문자열
         track_buckets = (json.loads(raw_bucket)
                          if raw_bucket.startswith("[") else [raw_bucket])
-        if countries and not (
-            r.get("isrc") and r["isrc"][:2].upper() in countries
-        ):
-            continue
+        if countries:
+            # 아티스트 국가(MusicBrainz) 우선 — ISRC 등록 국가는 배급
+            # 경로를 따라가서(한국 인디가 QZ/US로 등록) 부정확하다.
+            # 아티스트 국가를 모르면(미수집/불명) ISRC 폴백.
+            ac = r.get("artist_country")
+            if ac:
+                if ac.upper() not in countries:
+                    continue
+            elif not (r.get("isrc") and r["isrc"][:2].upper() in countries):
+                continue
         if bucket_specs:
             tb = set(track_buckets)
             matched = [s for s in bucket_specs if s <= tb]

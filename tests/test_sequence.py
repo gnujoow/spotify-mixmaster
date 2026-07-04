@@ -352,7 +352,8 @@ def _row(id="t1", **kw):
         spotify_id=id, name=id, duration_ms=240_000, artist="a",
         genre_bucket="house", dj_slots='["peak"]',
         bpm=120.0, camelot="8A", energy=0.7,
-        isrc=None, freqblog_raw=None, freqblog_genre=None,
+        isrc=None, artist_country=None,
+        freqblog_raw=None, freqblog_genre=None,
         musicae_scores=None, musicae_genres=None, musicae_raw=None,
     )
     row.update(kw)
@@ -415,17 +416,24 @@ def test_bucket_intersection_and_country_filter():
         _row("us_rnb", genre_bucket='["rnb"]', isrc="USUM72100001"),
         _row("kr_pop", genre_bucket='["k", "pop"]', isrc="KRA402100002"),
         _row("no_isrc", genre_bucket='["rnb"]', isrc=None),
+        # 한국 아티스트가 해외 배급으로 내서 ISRC는 QZ — 아티스트 국가가 이김
+        _row("kr_via_qz", genre_bucket='["rnb"]', isrc="QZK972100001",
+             artist_country="KR"),
+        # 반대: ISRC는 KR인데 아티스트는 미국 — 아티스트 국가가 이김
+        _row("us_via_kr", genre_bucket='["rnb"]', isrc="KRA402100003",
+             artist_country="US"),
     ]
     # 'k+rnb' = 두 버킷 모두 보유 (교집합)
     assert [t.id for t in build_pool(rows, RULES, buckets=["k+rnb"])] == ["kr_rnb"]
     # 교집합 스펙 + 일반 스펙은 OR
     assert [t.id for t in build_pool(rows, RULES, buckets=["k+rnb", "pop"])] \
         == ["kr_rnb", "kr_pop"]
-    # ISRC 국가 필터 (ISRC 없는 곡은 제외)
+    # 국가 필터: 아티스트 국가 우선, 미수집(NULL/'')이면 ISRC 폴백
     assert [t.id for t in build_pool(rows, RULES, countries=["kr"])] \
-        == ["kr_rnb", "kr_pop"]
+        == ["kr_rnb", "kr_pop", "kr_via_qz"]
     assert [t.id for t in build_pool(
-        rows, RULES, buckets=["rnb"], countries=["KR"])] == ["kr_rnb"]
+        rows, RULES, buckets=["rnb"], countries=["KR"])] \
+        == ["kr_rnb", "kr_via_qz"]
 
 
 def test_profile_not_applied_via_unprofiled_bucket():

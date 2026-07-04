@@ -102,8 +102,14 @@ CREATE TABLE musicae (
 )
 """
 
-LATEST_SCHEMA_VERSION = 4
-_MIGRATIONS = (_SCHEMA_V1, _SCHEMA_V2, _SCHEMA_V3, _SCHEMA_V4)
+# 아티스트 국가 (MusicBrainz). NULL=미조회, ''=조회했으나 불명 —
+# ''로 기록해야 sync가 매번 재시도하지 않는다.
+_SCHEMA_V5 = """
+ALTER TABLE artists ADD COLUMN country TEXT
+"""
+
+LATEST_SCHEMA_VERSION = 5
+_MIGRATIONS = (_SCHEMA_V1, _SCHEMA_V2, _SCHEMA_V3, _SCHEMA_V4, _SCHEMA_V5)
 
 
 class Database:
@@ -231,6 +237,20 @@ class Database:
             "SELECT spotify_id, name FROM artists WHERE genres IS NULL"
         ).fetchall()
         return [(r["spotify_id"], r["name"]) for r in rows]
+
+    def artists_missing_country(self) -> list[tuple[str, str]]:
+        """국가 미조회 아티스트의 (id, 이름) — MusicBrainz는 이름으로 조회."""
+        rows = self.conn.execute(
+            "SELECT spotify_id, name FROM artists WHERE country IS NULL"
+        ).fetchall()
+        return [(r["spotify_id"], r["name"]) for r in rows]
+
+    def set_artist_country(self, spotify_id: str, country: str) -> None:
+        """국가 기록 — 불명이면 ''로 저장해 무한 재시도를 막는다."""
+        self.conn.execute(
+            "UPDATE artists SET country = ? WHERE spotify_id = ?",
+            (country, spotify_id),
+        )
 
     def set_artist_genres(
         self, spotify_id: str, name: str | None, genres: list[str]
@@ -395,7 +415,7 @@ class Database:
         (호출측에서 파싱 — 컬럼 추가 마이그레이션보다 싸다)."""
         rows = self.conn.execute(
             """SELECT t.spotify_id, t.name, t.duration_ms, t.isrc,
-                      a.name AS artist,
+                      a.name AS artist, a.country AS artist_country,
                       tc.genre_bucket, tc.dj_slots,
                       COALESCE(e.bpm, m.bpm) AS bpm,
                       COALESCE(e.camelot, m.camelot) AS camelot,
