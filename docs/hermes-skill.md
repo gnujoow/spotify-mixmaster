@@ -62,7 +62,22 @@ CLI 옵션: `--minutes N | --tracks N`, `--bucket X`(반복 = OR,
    `uv run mixmaster sequence <조건> --candidates 3 --json-out /tmp/mm-seq.json`
    - 요약 줄에 seed / 완성 여부 / 곡수·분 / 부스트 / 경고(warn) 수 /
      Δbpm 평균이 이미 들어 있다. 수치 비교는 이걸로 충분.
-   - 빔 서치라 1~3분 걸릴 수 있다 — 타임아웃을 넉넉히 잡을 것.
+   - **빔 서치라 1~3분+ 걸린다. terminal 도구는 600초 초과 foreground를
+     거부하므로, sequence는 처음부터 `background=true` +
+     `notify_on_complete=true`로 실행할 것.** foreground로 시도 → 오류 →
+     재시도 반복 금지 — 같은 오류만 돌아온다 (실측 루프 사례, 2026-07-12).
+     `--json-out` 덕에 완료 알림에 담기는 stdout은 요약 몇 줄뿐이라
+     background 모드에서도 잘리지 않는다.
+   - 도구의 background 알림이 불안정하면 셸 백그라운드로 대체한다
+     (각 호출이 1초 미만 foreground라 어떤 제한에도 안 걸림):
+     ```bash
+     nohup bash -c 'cd ~/mixmaster && uv run mixmaster sequence <조건> \
+       --candidates 3 --json-out /tmp/mm-seq.json \
+       > /tmp/mm-seq.status 2>&1; echo EXIT=$? >> /tmp/mm-seq.status' \
+       >/dev/null 2>&1 &
+     ```
+     이후 `cat /tmp/mm-seq.status`로 폴링 — `EXIT=` 줄이 보이면 완료
+     (0이면 성공, 그 위 줄들이 후보 요약). 파일이 비어 있으면 아직 실행 중.
 2. 서사 평가 — 트랙 흐름이 궁금한 후보만 파일에서 슬라이스로 읽기:
    `jq -c '.candidates[0].tracks[] | [.position, .name, .artist, .camelot, .bpm, .energy, .year]' /tmp/mm-seq.json`
    - 출력이 길면 `| head -20` 으로 나눠 읽는다. 한 번에 전체 파일을
