@@ -58,19 +58,21 @@ CLI 옵션: `--minutes N | --tracks N`, `--bucket X`(반복 = OR,
 실측으로 확인된 환경 한계다 (2026-07-12). 반드시 `--json-out`으로 파일에
 저장하고, 상세는 jq로 조금씩 읽는다.
 
-1. 실행 — 빔 서치라 1~3분+ 걸린다. **terminal 도구의 foreground(600초
-   제한)도, `background=true` 모드도 쓰지 말 것** — 둘 다 실측에서
-   재시도 루프를 유발했다 (2026-07-12: foreground는 타임아웃 거부,
-   background는 선언대로 호출되지 않거나 알림이 유실됨). 대신 아래처럼
-   **셸 백그라운드(nohup)로 건다**. 명령이 즉시 반환되므로 타임아웃도
-   알림도 필요 없다:
+1. 실행 — 빔 서치라 1~3분+ 걸린다. terminal 도구의 제약 (실측,
+   2026-07-12): 600초 초과 foreground 거부, foreground에서
+   nohup/disown/setsid 같은 셸 백그라운드 래퍼도 차단. 따라서
+   **시작은 반드시 `terminal(background=true, notify_on_complete=true)`
+   로 하되, 결과 수신은 완료 알림에 의존하지 말 것** — 알림은 유실되거나
+   내용이 잘릴 수 있다(실측). 결과는 상태 파일로 받는다. background로
+   실행할 명령 (nohup 없이 — 프로세스 추적은 도구가 한다):
    ```bash
-   nohup bash -c 'cd ~/mixmaster && uv run mixmaster sequence <조건> \
+   cd ~/mixmaster && uv run mixmaster sequence <조건> \
      --candidates 3 --json-out /tmp/mm-seq.json \
-     > /tmp/mm-seq.status 2>&1; echo EXIT=$? >> /tmp/mm-seq.status' \
-     >/dev/null 2>&1 &
+     > /tmp/mm-seq.status 2>&1; echo EXIT=$? >> /tmp/mm-seq.status
    ```
-   - 폴링: 30~60초 간격으로 `cat /tmp/mm-seq.status` (1초 미만 foreground).
+   - 완료 확인은 알림을 기다리지 말고 폴링으로: 30~60초 간격
+     `cat /tmp/mm-seq.status` (1초 미만 foreground라 항상 허용됨).
+     알림이 먼저 와도 무시하고 상태 파일 내용을 소스오브트루스로 쓴다.
      - 파일이 비어 있음 → 아직 실행 중. 기다렸다 다시 cat.
        **같은 nohup 명령을 다시 걸지 말 것** (이중 실행 금지).
      - `EXIT=0` 줄이 보임 → 완료. 그 위 줄들이 후보 요약 (seed / 완성

@@ -1,7 +1,7 @@
 ---
 name: mixmaster-dj
 description: "텔레그램 요청으로 DJ 플레이리스트 생성. Spotify 셋/믹스/플레이리스트 요청, 무드 요청('새벽 드라이브용 음악'), mixmaster 진행 상황 질문에 사용."
-version: 0.3.0
+version: 0.4.0
 author: mixmaster (gnujoow)
 platforms: [linux]
 metadata:
@@ -26,11 +26,12 @@ metadata:
    stdout 요약 줄(seed/완성/부스트/경고)로 수치 비교, 트랙 흐름은
    `jq -c '.candidates[0].tracks[]' /tmp/mm-seq.json | head -20` 슬라이스로.
    **`--json`을 stdout으로 직접 받지 말 것** — 수십 KB라 터미널 도구
-   출력 한도에 잘린다(truncated). 빔 서치라 1~3분+ 걸리므로 sequence는
-   **terminal 도구의 foreground/background 모드 대신 nohup 셸
-   백그라운드로 실행** (둘 다 재시도 루프 유발 실측 — 정확한 명령
-   템플릿과 `cat /tmp/mm-seq.status` 폴링 절차는 소스오브트루스 문서
-   레시피 B를 그대로 따를 것. 이중 실행 금지).
+   출력 한도에 잘린다(truncated). 빔 서치라 1~3분+ 걸리므로
+   **`terminal(background=true, notify_on_complete=true)`로 시작하되
+   (foreground와 nohup은 도구가 거부함), 완료 알림에 의존하지 말고
+   상태 파일 폴링으로 결과를 받을 것** — 정확한 명령 템플릿과
+   `cat /tmp/mm-seq.status` 폴링 절차는 소스오브트루스 문서 레시피 B를
+   그대로 따를 것. 이중 실행 금지.
 3. 발행: 최고 후보의 seed로 (`--json-out` 없이)
    `uv run mixmaster sequence <같은 옵션> --seed <n> --create "이름" --description "한 줄"`
 4. 텔레그램 보고: 플레이리스트 링크 + 곡수/분 + 한 줄 요약.
