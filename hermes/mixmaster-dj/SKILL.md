@@ -24,7 +24,10 @@ metadata:
      `--slot peak` 등
 2. 후보 비교 — **sequence는 반드시 래퍼 스크립트 두 명령만 사용**
    (직접 실행 금지: `--json` stdout은 잘리고, terminal 도구의
-   background 모드는 재시작 폭주를 유발함 — 실측):
+   background 모드는 재시작 폭주를 유발함 — 실측).
+   **terminal 호출 시 `timeout` 파라미터 금지 (단위가 초 — 300000을
+   넣으면 최대치 600 초과로 foreground가 전부 거부된다. 실측 루프
+   원인). background=true 금지. 래퍼는 1초 안에 끝난다:**
    - 시작: `bash scripts/hermes-seq.sh <옵션> --candidates 3` (1초 반환)
    - 대기: 60초마다 `bash scripts/hermes-seq.sh status` — 출력이 다음
      행동을 알려준다. EXIT= 줄이 나올 때까지 status만 반복, 재시작 금지.

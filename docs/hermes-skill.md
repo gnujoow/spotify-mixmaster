@@ -58,10 +58,14 @@ CLI 옵션: `--minutes N | --tracks N`, `--bucket X`(반복 = OR,
 실측으로 확인된 환경 한계다 (2026-07-12). 반드시 `--json-out`으로 파일에
 저장하고, 상세는 jq로 조금씩 읽는다.
 
+0. **terminal 도구 호출 규칙 (필수)**: `timeout` 파라미터를 절대 넣지
+   말 것 (넣어야 하면 60). **단위가 초라서 300000 같은 값은 최대치
+   600을 넘어 모든 foreground 호출이 거부된다** — 이것이 2026-07-12
+   하루 종일 반복된 루프의 근본 원인이었다. background=true도 쓰지 말
+   것 (출력이 유실됨). 래퍼의 모든 명령은 1초 안에 끝나므로 기본
+   foreground면 충분하다.
 1. 시작 — **반드시 래퍼 스크립트로, 평범한 foreground 실행** (1초 안에
-   반환되므로 background 모드·긴 타임아웃·nohup 전부 불필요. terminal
-   도구의 background 기능은 쓰지 말 것 — 실측에서 재시작 폭주 유발,
-   2026-07-12):
+   반환되므로 background 모드·긴 타임아웃·nohup 전부 불필요):
    ```bash
    bash scripts/hermes-seq.sh <조건 옵션들>
    # 예: bash scripts/hermes-seq.sh --minutes 60 --curve classic --candidates 3 --bucket deep_house
