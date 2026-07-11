@@ -58,26 +58,28 @@ CLI 옵션: `--minutes N | --tracks N`, `--bucket X`(반복 = OR,
 실측으로 확인된 환경 한계다 (2026-07-12). 반드시 `--json-out`으로 파일에
 저장하고, 상세는 jq로 조금씩 읽는다.
 
-1. 실행 — stdout에는 후보 요약 몇 줄만 나오므로 잘릴 것이 없다:
-   `uv run mixmaster sequence <조건> --candidates 3 --json-out /tmp/mm-seq.json`
-   - 요약 줄에 seed / 완성 여부 / 곡수·분 / 부스트 / 경고(warn) 수 /
-     Δbpm 평균이 이미 들어 있다. 수치 비교는 이걸로 충분.
-   - **빔 서치라 1~3분+ 걸린다. terminal 도구는 600초 초과 foreground를
-     거부하므로, sequence는 처음부터 `background=true` +
-     `notify_on_complete=true`로 실행할 것.** foreground로 시도 → 오류 →
-     재시도 반복 금지 — 같은 오류만 돌아온다 (실측 루프 사례, 2026-07-12).
-     `--json-out` 덕에 완료 알림에 담기는 stdout은 요약 몇 줄뿐이라
-     background 모드에서도 잘리지 않는다.
-   - 도구의 background 알림이 불안정하면 셸 백그라운드로 대체한다
-     (각 호출이 1초 미만 foreground라 어떤 제한에도 안 걸림):
-     ```bash
-     nohup bash -c 'cd ~/mixmaster && uv run mixmaster sequence <조건> \
-       --candidates 3 --json-out /tmp/mm-seq.json \
-       > /tmp/mm-seq.status 2>&1; echo EXIT=$? >> /tmp/mm-seq.status' \
-       >/dev/null 2>&1 &
-     ```
-     이후 `cat /tmp/mm-seq.status`로 폴링 — `EXIT=` 줄이 보이면 완료
-     (0이면 성공, 그 위 줄들이 후보 요약). 파일이 비어 있으면 아직 실행 중.
+1. 실행 — 빔 서치라 1~3분+ 걸린다. **terminal 도구의 foreground(600초
+   제한)도, `background=true` 모드도 쓰지 말 것** — 둘 다 실측에서
+   재시도 루프를 유발했다 (2026-07-12: foreground는 타임아웃 거부,
+   background는 선언대로 호출되지 않거나 알림이 유실됨). 대신 아래처럼
+   **셸 백그라운드(nohup)로 건다**. 명령이 즉시 반환되므로 타임아웃도
+   알림도 필요 없다:
+   ```bash
+   nohup bash -c 'cd ~/mixmaster && uv run mixmaster sequence <조건> \
+     --candidates 3 --json-out /tmp/mm-seq.json \
+     > /tmp/mm-seq.status 2>&1; echo EXIT=$? >> /tmp/mm-seq.status' \
+     >/dev/null 2>&1 &
+   ```
+   - 폴링: 30~60초 간격으로 `cat /tmp/mm-seq.status` (1초 미만 foreground).
+     - 파일이 비어 있음 → 아직 실행 중. 기다렸다 다시 cat.
+       **같은 nohup 명령을 다시 걸지 말 것** (이중 실행 금지).
+     - `EXIT=0` 줄이 보임 → 완료. 그 위 줄들이 후보 요약 (seed / 완성
+       여부 / 곡수·분 / 부스트 / 경고 수 / Δbpm 평균 — 수치 비교는
+       이걸로 충분).
+     - `EXIT=`이 0이 아님 → 실패. 위 줄의 오류 메시지를 사용자에게
+       그대로 전달하고 멈춘다.
+   - 폴링 10회가 지나도 비어 있으면 이상 상황 — 재실행하지 말고
+     사용자에게 보고.
 2. 서사 평가 — 트랙 흐름이 궁금한 후보만 파일에서 슬라이스로 읽기:
    `jq -c '.candidates[0].tracks[] | [.position, .name, .artist, .camelot, .bpm, .energy, .year]' /tmp/mm-seq.json`
    - 출력이 길면 `| head -20` 으로 나눠 읽는다. 한 번에 전체 파일을
