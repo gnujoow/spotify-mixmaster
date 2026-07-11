@@ -19,8 +19,8 @@ CLI 옵션: `--minutes N | --tracks N`, `--bucket X`(반복 = OR,
 `--country CC`(아티스트 국가 기준, 예: `--country KR` — MusicBrainz
 수집값, 미수집 아티스트는 ISRC 폴백; 국가 요청엔 버킷보다 이쪽이 정확),
 `--slot X`(반복 가능), `--curve X`, `--seed-track <spotify_id>`,
-`--seed N`, `--json`, `--candidates N`, `--create "이름"`,
-`--description "문구"`.
+`--seed N`, `--json`, `--json-out PATH`, `--candidates N`,
+`--create "이름"`, `--description "문구"`.
 
 - **버킷** (Beatport 체계, 복수 매치): house, deep_house, tech_house,
   funky_house, jackin_house, bass_house, progressive_house, afro_house,
@@ -53,11 +53,26 @@ CLI 옵션: `--minutes N | --tracks N`, `--bucket X`(반복 = OR,
 
 ## 레시피 B — 후보 생성 → 크리틱 → 발행
 
-1. `uv run mixmaster sequence <조건> --candidates 3 --json`
-2. JSON의 후보별로 평가: `complete`(미완성 여부), `transitions[].warn`
-   개수, 트랙명·아티스트·연도·장르 흐름의 서사 (시작-절정-마무리가
-   자연스러운가, 아티스트가 다양한가, 촌스러운 병치가 없는가).
-3. 최고 후보의 `seed`로 재실행:
+**절대 `--json`을 stdout으로 직접 받지 말 것.** 후보 JSON은 수십 KB라
+터미널 도구의 출력 캡처 한도에 걸려 거의 항상 잘린다(truncated) —
+실측으로 확인된 환경 한계다 (2026-07-12). 반드시 `--json-out`으로 파일에
+저장하고, 상세는 jq로 조금씩 읽는다.
+
+1. 실행 — stdout에는 후보 요약 몇 줄만 나오므로 잘릴 것이 없다:
+   `uv run mixmaster sequence <조건> --candidates 3 --json-out /tmp/mm-seq.json`
+   - 요약 줄에 seed / 완성 여부 / 곡수·분 / 부스트 / 경고(warn) 수 /
+     Δbpm 평균이 이미 들어 있다. 수치 비교는 이걸로 충분.
+   - 빔 서치라 1~3분 걸릴 수 있다 — 타임아웃을 넉넉히 잡을 것.
+2. 서사 평가 — 트랙 흐름이 궁금한 후보만 파일에서 슬라이스로 읽기:
+   `jq -c '.candidates[0].tracks[] | [.position, .name, .artist, .camelot, .bpm, .energy, .year]' /tmp/mm-seq.json`
+   - 출력이 길면 `| head -20` 으로 나눠 읽는다. 한 번에 전체 파일을
+     `cat` 하지 말 것 (다시 잘린다).
+   - 평가 기준: `complete`(미완성 여부), warn 개수, 트랙명·아티스트·
+     연도·장르 흐름의 서사 (시작-절정-마무리가 자연스러운가, 아티스트가
+     다양한가, 촌스러운 병치가 없는가).
+   - jq가 없으면 사용자에게 `sudo apt install -y jq` 설치를 요청.
+3. 최고 후보의 `seed`로 재실행 (`--json-out` 없이 — `--create`와 JSON
+   출력은 함께 못 쓴다):
    `uv run mixmaster sequence <같은 조건> --seed <seed> --create "이름"
    --description "한 줄 소개"`
    - 이름은 짧고 구체적으로 (프리픽스 "MM · "는 자동으로 붙음).

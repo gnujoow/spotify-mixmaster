@@ -1,7 +1,7 @@
 ---
 name: mixmaster-dj
 description: "텔레그램 요청으로 DJ 플레이리스트 생성. Spotify 셋/믹스/플레이리스트 요청, 무드 요청('새벽 드라이브용 음악'), mixmaster 진행 상황 질문에 사용."
-version: 0.1.0
+version: 0.2.0
 author: mixmaster (gnujoow)
 platforms: [linux]
 metadata:
@@ -22,8 +22,12 @@ metadata:
    - 주요 옵션: `--minutes N`, `--bucket X`(반복=OR, `k+rnb`는 교집합),
      `--country KR`(아티스트 국가), `--curve classic|linear|wave|flat`,
      `--slot peak` 등
-2. 후보 비교: `--candidates 3 --json` → complete/warn/트랙 흐름으로 평가
-3. 발행: 최고 후보의 seed로
+2. 후보 비교: `--candidates 3 --json-out /tmp/mm-seq.json` →
+   stdout 요약 줄(seed/완성/부스트/경고)로 수치 비교, 트랙 흐름은
+   `jq -c '.candidates[0].tracks[]' /tmp/mm-seq.json | head -20` 슬라이스로.
+   **`--json`을 stdout으로 직접 받지 말 것** — 수십 KB라 터미널 도구
+   출력 한도에 잘린다(truncated). 빔 서치라 1~3분 걸림 (타임아웃 넉넉히).
+3. 발행: 최고 후보의 seed로 (`--json-out` 없이)
    `uv run mixmaster sequence <같은 옵션> --seed <n> --create "이름" --description "한 줄"`
 4. 텔레그램 보고: 플레이리스트 링크 + 곡수/분 + 한 줄 요약.
    **complete=false면 반드시 "미완성 X/Y곡"이라고 밝힐 것** —

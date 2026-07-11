@@ -94,6 +94,12 @@ def main() -> None:
         help="사람용 리포트 대신 구조화 JSON 출력 (Hermes 연동용)",
     )
     p_seq.add_argument(
+        "--json-out", metavar="PATH", type=Path, dest="json_out",
+        help="--json 페이로드를 stdout 대신 이 파일에 저장하고 후보 요약만 "
+             "출력 — 에이전트 터미널 도구의 출력 잘림(truncation) 회피용. "
+             "상세는 jq로 파일에서 조금씩 읽을 것",
+    )
+    p_seq.add_argument(
         "--candidates", type=int, default=1, metavar="N",
         help="후보 셋 N개 생성 (각자 seed 포함 — 고른 뒤 --seed로 재현)",
     )
@@ -227,6 +233,12 @@ def _run(args: argparse.Namespace) -> None:
                     "--candidates와 --create는 함께 못 씁니다 — 후보를 고른 뒤 "
                     "그 seed로 --create를 재실행하세요."
                 )
+            if args.create and (args.json or args.json_out):
+                raise sequence_mod.SequenceError(
+                    "--create는 --json/--json-out과 함께 못 씁니다 (JSON 출력 "
+                    "후 생성이 조용히 생략됨) — 후보를 고른 뒤 그 seed로 "
+                    "--create를 재실행하세요."
+                )
             results = []
             for i in range(max(args.candidates, 1)):
                 seed_i = args.seed + i if args.seed is not None else None
@@ -237,14 +249,34 @@ def _run(args: argparse.Namespace) -> None:
                     countries=args.countries, curve=args.curve,
                     seed_track_id=args.seed_track, seed=seed_i,
                 ))
-            if args.json:
+            if args.json or args.json_out:
                 rules = sequence_mod.load_rules(args.rules)
-                print(json.dumps({
+                payload = {
                     "pool_size": results[0]["pool_size"],
                     "candidates": [
                         sequence_mod.set_payload(r, rules) for r in results
                     ],
-                }, ensure_ascii=False))
+                }
+                text = json.dumps(payload, ensure_ascii=False)
+                if args.json_out:
+                    args.json_out.write_text(text, encoding="utf-8")
+                    print(
+                        f"JSON 저장됨: {args.json_out} "
+                        f"({len(text.encode('utf-8'))}바이트, "
+                        f"풀 {payload['pool_size']}곡)"
+                    )
+                    for i, c in enumerate(payload["candidates"]):
+                        warns = sum(1 for x in c["transitions"] if x["warn"])
+                        print(
+                            f"  후보{i}: seed={c['seed']} "
+                            + ("완성" if c["complete"]
+                               else f"미완성 {len(c['tracks'])}/{c['requested']}곡")
+                            + f" {len(c['tracks'])}곡 {c['minutes']}분"
+                            f" 부스트 {c['boosts']} 경고 {warns}"
+                            f" Δbpm평균 {c['avg_bpm_pct']}%"
+                        )
+                else:
+                    print(text)
                 return
             for r in results:
                 print(
