@@ -58,31 +58,30 @@ CLI 옵션: `--minutes N | --tracks N`, `--bucket X`(반복 = OR,
 실측으로 확인된 환경 한계다 (2026-07-12). 반드시 `--json-out`으로 파일에
 저장하고, 상세는 jq로 조금씩 읽는다.
 
-1. 실행 — 빔 서치라 1~3분+ 걸린다. terminal 도구의 제약 (실측,
-   2026-07-12): 600초 초과 foreground 거부, foreground에서
-   nohup/disown/setsid 같은 셸 백그라운드 래퍼도 차단. 따라서
-   **시작은 반드시 `terminal(background=true, notify_on_complete=true)`
-   로 하되, 결과 수신은 완료 알림에 의존하지 말 것** — 알림은 유실되거나
-   내용이 잘릴 수 있다(실측). 결과는 상태 파일로 받는다. background로
-   실행할 명령 (nohup 없이 — 프로세스 추적은 도구가 한다):
+1. 시작 — **반드시 래퍼 스크립트로, 평범한 foreground 실행** (1초 안에
+   반환되므로 background 모드·긴 타임아웃·nohup 전부 불필요. terminal
+   도구의 background 기능은 쓰지 말 것 — 실측에서 재시작 폭주 유발,
+   2026-07-12):
    ```bash
-   cd ~/mixmaster && uv run mixmaster sequence <조건> \
-     --candidates 3 --json-out /tmp/mm-seq.json \
-     > /tmp/mm-seq.status 2>&1; echo EXIT=$? >> /tmp/mm-seq.status
+   bash scripts/hermes-seq.sh <조건 옵션들>
+   # 예: bash scripts/hermes-seq.sh --minutes 60 --curve classic --candidates 3 --bucket deep_house
    ```
-   - 완료 확인은 알림을 기다리지 말고 폴링으로: 30~60초 간격
-     `cat /tmp/mm-seq.status` (1초 미만 foreground라 항상 허용됨).
-     알림이 먼저 와도 무시하고 상태 파일 내용을 소스오브트루스로 쓴다.
-     - 파일이 비어 있음 → 아직 실행 중. 기다렸다 다시 cat.
-       **같은 nohup 명령을 다시 걸지 말 것** (이중 실행 금지).
-     - `EXIT=0` 줄이 보임 → 완료. 그 위 줄들이 후보 요약 (seed / 완성
-       여부 / 곡수·분 / 부스트 / 경고 수 / Δbpm 평균 — 수치 비교는
-       이걸로 충분).
-     - `EXIT=`이 0이 아님 → 실패. 위 줄의 오류 메시지를 사용자에게
-       그대로 전달하고 멈춘다.
-   - 폴링 10회가 지나도 비어 있으면 이상 상황 — 재실행하지 말고
+   스크립트가 sequence를 내부에서 분리 실행하고 즉시 "시작됨"을 출력한다.
+   이미 실행 중이면 시작을 거부하니 재호출해도 사고는 안 나지만,
+   **시작 명령을 반복하지 말 것** — 다음 단계는 항상 status다.
+2. 완료 대기 — 60초마다 아래만 반복 (역시 1초 미만 foreground):
+   ```bash
+   bash scripts/hermes-seq.sh status
+   ```
+   출력이 스스로 다음 행동을 알려준다:
+   - "실행 중" → 60초 뒤 다시 status. sequence를 다시 시작하지 말 것.
+   - `EXIT=0` + 후보 요약 → 완료. 요약 줄(seed / 완성 여부 / 곡수·분 /
+     부스트 / 경고 수 / Δbpm 평균)로 수치 비교는 충분.
+   - `EXIT=` 0 아님 → 실패. 오류 메시지를 사용자에게 그대로 전달하고
+     멈춘다 (재실행 금지).
+   - status 10회가 지나도 "실행 중"이면 이상 상황 — 재실행하지 말고
      사용자에게 보고.
-2. 서사 평가 — 트랙 흐름이 궁금한 후보만 파일에서 슬라이스로 읽기:
+3. 서사 평가 — 트랙 흐름이 궁금한 후보만 파일에서 슬라이스로 읽기:
    `jq -c '.candidates[0].tracks[] | [.position, .name, .artist, .camelot, .bpm, .energy, .year]' /tmp/mm-seq.json`
    - 출력이 길면 `| head -20` 으로 나눠 읽는다. 한 번에 전체 파일을
      `cat` 하지 말 것 (다시 잘린다).
@@ -90,10 +89,14 @@ CLI 옵션: `--minutes N | --tracks N`, `--bucket X`(반복 = OR,
      연도·장르 흐름의 서사 (시작-절정-마무리가 자연스러운가, 아티스트가
      다양한가, 촌스러운 병치가 없는가).
    - jq가 없으면 사용자에게 `sudo apt install -y jq` 설치를 요청.
-3. 최고 후보의 `seed`로 재실행 (`--json-out` 없이 — `--create`와 JSON
-   출력은 함께 못 쓴다):
-   `uv run mixmaster sequence <같은 조건> --seed <seed> --create "이름"
-   --description "한 줄 소개"`
+4. 최고 후보의 `seed`로 발행 — 역시 같은 래퍼로 (스크립트가 `--create`를
+   감지하면 `--json-out`을 붙이지 않고, 상태 파일에 사람용 리포트와
+   플레이리스트 URL을 남긴다):
+   ```bash
+   bash scripts/hermes-seq.sh <같은 조건> --seed <seed> --create "이름" --description "한 줄 소개"
+   ```
+   완료 확인은 동일: `bash scripts/hermes-seq.sh status` — EXIT=0이면
+   상태 파일에 "플레이리스트 생성됨: <URL>"이 있다.
    - 이름은 짧고 구체적으로 (프리픽스 "MM · "는 자동으로 붙음).
    - description은 사용자 요청 무드를 한 문장으로.
 
