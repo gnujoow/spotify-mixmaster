@@ -77,6 +77,17 @@ def main() -> None:
     p_seq.add_argument("--curve", help="에너지 곡선 이름 (YAML curves 항목)")
     p_seq.add_argument("--seed-track", help="이 곡(spotify id)으로 시작")
     p_seq.add_argument(
+        "--require-track", action="append", dest="require_tracks",
+        metavar="ID",
+        help="이 곡(spotify id)을 반드시 포함 — 초안/랜드마크. 반복 지정 가능. "
+             "에너지 곡선에 맞는 위치로 분산 배치됨 (슬롯/버킷 필터 면제)",
+    )
+    p_seq.add_argument(
+        "--from-playlist", metavar="REF", dest="from_playlist",
+        help="플레이리스트(URL/ID)의 곡들을 초안으로 읽어 반드시 포함 "
+             "(--require-track과 합쳐짐). 토큰 필요 — Pi에서만",
+    )
+    p_seq.add_argument(
         "--seed", type=int, help="난수 시드 — 지정하면 같은 조건에서 같은 셋"
     )
     p_seq.add_argument(
@@ -239,6 +250,21 @@ def _run(args: argparse.Namespace) -> None:
                     "후 생성이 조용히 생략됨) — 후보를 고른 뒤 그 seed로 "
                     "--create를 재실행하세요."
                 )
+            require_ids = set(args.require_tracks or [])
+            if args.from_playlist:
+                pl_id = sequence_mod.parse_playlist_ref(args.from_playlist)
+                with SpotifyClient(auth) as client:
+                    for page in client.iter_playlist_items(pl_id):
+                        for item in page.get("items", []):
+                            tr = item.get("track") or {}
+                            if tr.get("id") and not tr.get("is_local"):
+                                require_ids.add(tr["id"])
+                if not require_ids:
+                    raise sequence_mod.SequenceError(
+                        "초안 플레이리스트에서 곡을 못 읽었습니다 — ID 확인, "
+                        "또는 재인증 필요 (playlist-read-private 스코프)."
+                    )
+                print(f"초안 {len(require_ids)}곡을 읽었습니다 (반드시 포함).")
             results = []
             for i in range(max(args.candidates, 1)):
                 seed_i = args.seed + i if args.seed is not None else None
@@ -248,6 +274,7 @@ def _run(args: argparse.Namespace) -> None:
                     slots=args.slots, buckets=args.buckets,
                     countries=args.countries, curve=args.curve,
                     seed_track_id=args.seed_track, seed=seed_i,
+                    require_ids=require_ids,
                 ))
             if args.json or args.json_out:
                 rules = sequence_mod.load_rules(args.rules)

@@ -311,6 +311,7 @@ class _Beam:
     artist_last: dict[str, int]   # 아티스트 → 마지막 등장 위치
     artist_run: int               # 마지막 아티스트 연속 길이
     boosts: int
+    req_left: frozenset[int] = frozenset()  # 아직 안 놓은 초안(필수) 곡 인덱스
 
 
 def sequence_tracks(
@@ -320,15 +321,29 @@ def sequence_tracks(
     curve_points: list[list[float]],
     *,
     seed_track_id: str | None = None,
+    require_ids: set[str] | None = None,
     rng: random.Random | None = None,
 ) -> list[SeqTrack]:
-    """풀에서 n곡을 골라 배열. 확장 불가능해지면 그때까지의 최선을 반환."""
+    """풀에서 n곡을 골라 배열. 확장 불가능해지면 그때까지의 최선을 반환.
+
+    require_ids(초안 곡)가 주어지면 그 곡들은 반드시 셋에 포함된다 —
+    에너지 곡선에 맞는 위치로 mixmaster가 분산 배치하고(랜드마크), 필수
+    곡은 품질 바닥선·아티스트·부스트 제약을 면제받아(사용자가 명시
+    선택) 항상 놓일 수 있다. 남은 자리 수가 미배치 필수 곡 수까지
+    줄어들면 그 자리는 필수 곡만으로 채워 포함을 보장한다."""
     rng = rng or random.Random()
     w = rules["weights"]
     cons = rules["constraints"]
     search = rules["search"]
     width, expand = search["beam_width"], search["expand_per_beam"]
     jitter = search.get("jitter", 0.0)
+    draft = rules.get("seed_draft") or {}
+    req_bonus = draft.get("bonus", 0.5)          # 필수 곡 선호 가중(비용 감산)
+    req_bad_penalty = draft.get("bad_transition_penalty", 5.0)  # 금지 전이라도 배치
+
+    required_idx = frozenset(
+        i for i, t in enumerate(pool) if require_ids and t.id in require_ids
+    )
 
     def jit() -> float:
         return rng.uniform(0, jitter) if jitter else 0.0
@@ -351,7 +366,7 @@ def sequence_tracks(
         starts = rng.sample(top, min(width, len(top))) if jitter else top[:width]
     beams = [
         _Beam([i], position_cost(pool[i], 0, n, curve_points, w),
-              {pool[i].artist: 0}, 1, 0)
+              {pool[i].artist: 0}, 1, 0, required_idx - {i})
         for i in starts
     ]
 
@@ -360,6 +375,8 @@ def sequence_tracks(
         for b in beams:
             last = pool[b.seq[-1]]
             used = set(b.seq)
+            # 남은 자리 == 미배치 필수 곡 수면 이 자리는 필수 곡만 (포함 보장)
+            force_req = bool(b.req_left) and (n - pos) <= len(b.req_left)
             key_run = 1
             for idx in reversed(b.seq[:-1]):
                 if pool[idx].camelot == last.camelot:
@@ -370,28 +387,39 @@ def sequence_tracks(
             for j, t in enumerate(pool):
                 if j in used:
                     continue
-                if t.artist == last.artist:
-                    if b.artist_run >= cons["max_artist_run"]:
-                        continue
-                elif cons["artist_min_gap"]:
-                    seen = b.artist_last.get(t.artist)
-                    if seen is not None and pos - seen < cons["artist_min_gap"]:
-                        continue
+                is_req = j in required_idx
+                if force_req and not is_req:
+                    continue
+                # 필수 곡은 소프트 제약(아티스트/부스트/바닥선)을 면제 —
+                # 사용자가 고른 곡이므로 거친 전이는 리포트로 경고만 한다
+                if not is_req:
+                    if t.artist == last.artist:
+                        if b.artist_run >= cons["max_artist_run"]:
+                            continue
+                    elif cons["artist_min_gap"]:
+                        seen = b.artist_last.get(t.artist)
+                        if seen is not None and pos - seen < cons["artist_min_gap"]:
+                            continue
                 boost = is_boost(last, t)
-                if boost and b.boosts >= cons["max_boost_moves"]:
+                if boost and not is_req and b.boosts >= cons["max_boost_moves"]:
                     continue
                 tc = transition_cost(last, t, rules)
                 if tc is None:
-                    continue
+                    if not is_req:
+                        continue
+                    tc = req_bad_penalty  # 금지 전이라도 필수 곡은 배치
                 # 품질 바닥선: 이 비용을 넘는 전이로 억지로 채우느니
-                # 미완성으로 끝낸다 (사용자 결정 — dnb 풀 소진 사례)
+                # 미완성으로 끝낸다 (사용자 결정 — dnb 풀 소진 사례).
+                # 필수 곡은 면제.
                 floor = cons.get("max_transition_cost")
-                if floor and tc > floor:
+                if floor and tc > floor and not is_req:
                     continue
                 c = tc + position_cost(t, pos, n, curve_points, w) + jit()
                 if cons["max_same_key_run"] and t.camelot == last.camelot \
                         and key_run >= cons["max_same_key_run"]:
                     c += 0.5
+                if is_req:
+                    c -= req_bonus
                 scored.append((c, j, boost))
             scored.sort(key=lambda x: x[0])
             for c, j, boost in scored[:expand]:
@@ -402,13 +430,15 @@ def sequence_tracks(
                 candidates.append(_Beam(
                     b.seq + [j], b.cost + c, artist_last, run,
                     b.boosts + (1 if boost else 0),
+                    b.req_left - {j},
                 ))
         if not candidates:
             break  # 더 못 뻗음 — 지금까지의 최선으로
         candidates.sort(key=lambda b: b.cost)
         beams = candidates[:width]
 
-    best = min(beams, key=lambda b: (-len(b.seq), b.cost))
+    # 필수 곡을 다 넣은 빔 우선 → 길이 → 비용
+    best = min(beams, key=lambda b: (len(b.req_left), -len(b.seq), b.cost))
     return [pool[i] for i in best.seq]
 
 
@@ -437,14 +467,19 @@ def transitions_data(seq: list[SeqTrack], rules: dict) -> list[dict]:
 def set_payload(result: dict, rules: dict) -> dict:
     """--json 출력용 페이로드 — Hermes가 셋을 평가·선택하는 데 필요한 전부."""
     seq = result["tracks"]
+    require_ids = result.get("require_ids") or set()
     trans = transitions_data(seq, rules)
+    placed_required = sum(1 for t in seq if t.id in require_ids)
     return {
         "seed": result.get("seed"),
-        "complete": len(seq) >= result["requested"],
+        "complete": (len(seq) >= result["requested"]
+                     and placed_required == len(require_ids)),
         "requested": result["requested"],
         "curve": result["curve"],
         "minutes": sum(t.duration_ms for t in seq) // 60_000,
         "boosts": sum(1 for x in trans if x["boost"]),
+        "required_placed": placed_required,
+        "required_total": len(require_ids),
         "avg_bpm_pct": round(
             sum(x["bpm_pct"] for x in trans) / len(trans), 2
         ) if trans else 0.0,
@@ -454,6 +489,7 @@ def set_payload(result: dict, rules: dict) -> dict:
                 "artist": t.artist, "camelot": t.camelot, "bpm": t.bpm,
                 "energy": t.energy, "year": t.year,
                 "genres": sorted(t.genres), "buckets": t.buckets,
+                "required": t.id in require_ids,
             }
             for i, t in enumerate(seq)
         ],
@@ -461,7 +497,10 @@ def set_payload(result: dict, rules: dict) -> dict:
     }
 
 
-def render_report(seq: list[SeqTrack], rules: dict) -> str:
+def render_report(
+    seq: list[SeqTrack], rules: dict, *, require_ids: set[str] | None = None
+) -> str:
+    require_ids = require_ids or set()
     trans = transitions_data(seq, rules)
     lines = []
     for pos, t in enumerate(seq, start=1):
@@ -472,17 +511,20 @@ def render_report(seq: list[SeqTrack], rules: dict) -> str:
             move = (f"{x['camelot']} {x['move']}({x['key_score']:.2f}) "
                     f"Δbpm {x['bpm_pct']:.1f}%{warn}")
         genres = ",".join(sorted(t.genres)[:2]) or t.buckets[0]
+        mark = "★" if t.id in require_ids else " "  # ★ = 초안(필수) 곡
         lines.append(
-            f"{pos:>2}. [{t.camelot:>3} {t.bpm:5.1f} E{t.energy:.2f} "
+            f"{mark}{pos:>2}. [{t.camelot:>3} {t.bpm:5.1f} E{t.energy:.2f} "
             f"{t.year or '----'}] "
             f"{t.name[:34]:36} {t.artist[:14]:14} {genres[:24]:26} {move}"
         )
     total_ms = sum(t.duration_ms for t in seq)
     boosts = sum(1 for x in trans if x["boost"])
     avg_pct = sum(x["bpm_pct"] for x in trans) / len(trans) if trans else 0.0
+    tail = (f" · 초안 {sum(1 for t in seq if t.id in require_ids)}곡 ★"
+            if require_ids else "")
     lines.append(
         f"\n{len(seq)}곡 · {total_ms // 60000}분 · 부스트 {boosts}회 · "
-        f"평균 Δbpm {avg_pct:.1f}%"
+        f"평균 Δbpm {avg_pct:.1f}%{tail}"
     )
     return "\n".join(lines)
 
@@ -555,10 +597,12 @@ def describe_set(result: dict, *, slots, buckets, seed) -> str:
     total_min = sum(t.duration_ms for t in seq) // 60_000
     requested = result.get("requested")
     incomplete = requested is not None and len(seq) < requested
+    require_ids = result.get("require_ids") or set()
     parts = [
         f"mixmaster 생성 · 곡선 {result['curve']} · {len(seq)}곡 {total_min}분",
         f"⚠미완성 {len(seq)}/{requested}곡 — 품질 기준 미달로 조기 종료"
         if incomplete else None,
+        f"초안 {len(require_ids)}곡 포함" if require_ids else None,
         f"슬롯 {','.join(slots)}" if slots else None,
         f"버킷 {','.join(buckets)}" if buckets else None,
         f"seed {seed}" if seed is not None else None,
@@ -594,8 +638,12 @@ def make_set(
     curve: str | None = None,
     seed_track_id: str | None = None,
     seed: int | None = None,
+    require_ids: set[str] | None = None,
 ) -> dict:
-    """CLI 진입점: 풀 구성 → 곡 수 결정 → 탐색 → 리포트."""
+    """CLI 진입점: 풀 구성 → 곡 수 결정 → 탐색 → 리포트.
+
+    require_ids(초안 곡)는 반드시 셋에 포함되며 슬롯/버킷/국가 필터를
+    면제받는다 — 필터에 걸려 빠졌으면 풀에 다시 넣는다."""
     rules = load_rules(rules_path)
     curve_name = curve or rules["set"]["curve"]
     if curve_name not in rules["curves"]:
@@ -607,6 +655,24 @@ def make_set(
 
     pool = build_pool(db.tracks_for_sequence(), rules,
                       slots=slots, buckets=buckets, countries=countries)
+
+    require_ids = set(require_ids or [])
+    if require_ids:
+        # 초안 곡은 사용자가 명시 선택 — 슬롯/버킷/국가 필터로 빠졌으면
+        # 무필터 풀에서 되살려 넣는다. 믹싱 데이터가 없으면 배치 불가.
+        pool_ids = {t.id for t in pool}
+        missing = require_ids - pool_ids
+        if missing:
+            full = {t.id: t for t in build_pool(
+                db.tracks_for_sequence(), rules, slots=[], buckets=[])}
+            not_mixable = sorted(i for i in missing if i not in full)
+            if not_mixable:
+                raise SequenceError(
+                    f"초안 곡 {len(not_mixable)}곡을 배치할 수 없습니다 "
+                    "(좋아요 목록에 없거나 BPM/키 보강 미완료): "
+                    + ", ".join(not_mixable)
+                )
+            pool.extend(full[i] for i in missing)
     if len(pool) < 2:
         raise SequenceError(f"풀이 너무 작습니다 ({len(pool)}곡) — 필터를 넓히세요.")
 
@@ -617,9 +683,10 @@ def make_set(
     rng = random.Random(seed)
 
     if tracks is not None:
-        n = min(tracks, len(pool))
+        n = max(min(tracks, len(pool)), len(require_ids))
         seq = sequence_tracks(pool, n, rules, points,
-                              seed_track_id=seed_track_id, rng=rng)
+                              seed_track_id=seed_track_id,
+                              require_ids=require_ids, rng=rng)
     else:
         # 분 단위: 풀 평균으로 곡 수를 추정해 한 번 뽑고, 실제 뽑힌 곡들의
         # 평균으로 재추정해 한 번 더 (엔진이 긴 extended mix를 선호해
@@ -630,8 +697,10 @@ def make_set(
         seq = []
         for _ in range(2):
             n = min(max(2, round(target_ms / avg_ms)), len(pool))
+            n = max(n, len(require_ids))  # 초안 곡은 전부 들어가야 함
             seq = sequence_tracks(pool, n, rules, points,
                                   seed_track_id=seed_track_id,
+                                  require_ids=require_ids,
                                   rng=random.Random(seed))
             actual_avg = sum(t.duration_ms for t in seq) / len(seq)
             if abs(actual_avg - avg_ms) < avg_ms * 0.05:
@@ -639,11 +708,12 @@ def make_set(
             avg_ms = actual_avg
     return {
         "tracks": seq,
-        "report": render_report(seq, rules),
+        "report": render_report(seq, rules, require_ids=require_ids),
         "pool_size": len(pool),
         "requested": n,
         "curve": curve_name,
         "seed": seed,
+        "require_ids": require_ids,
         # Spotify API가 폴더를 미지원해 이름 프리픽스로 생성물을 모은다
         "playlist_prefix": rules["set"].get("playlist_prefix", ""),
     }

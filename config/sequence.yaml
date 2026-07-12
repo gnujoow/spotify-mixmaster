@@ -122,3 +122,9 @@ search:
   beam_width: 40
   expand_per_beam: 8
   jitter: 0.05              # 실행 간 다양성 (0 = 항상 같은 셋, --seed로 고정)
+
+# 초안/랜드마크 곡 (--require-track / --from-playlist)
+seed_draft:
+  bonus: 0.5               # 필수 곡 선호 가중 — 클수록 앞쪽에 몰리고, 작을수록
+                          #   에너지 곡선에 순수하게 맞춰 분산됨
+  bad_transition_penalty: 5.0  # 금지 전이라도 필수 곡은 배치 (이 비용으로)

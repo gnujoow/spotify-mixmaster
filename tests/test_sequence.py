@@ -345,6 +345,40 @@ def test_seed_track_missing_raises():
                         seed_track_id="nope", rng=random.Random(1))
 
 
+# ---- 초안(require_ids) 랜드마크 ----
+
+def test_require_ids_all_included():
+    pool = [track(id=f"t{i}", camelot=f"{i % 12 + 1}A", bpm=120 + (i % 5),
+                  energy=0.4 + (i % 6) * 0.1, artist=f"a{i}")
+            for i in range(30)]
+    require = {"t3", "t11", "t20", "t27"}
+    seq = sequence_tracks(pool, 12, RULES, RULES["curves"]["classic"],
+                          require_ids=require, rng=random.Random(1))
+    placed = {t.id for t in seq}
+    assert require <= placed  # 초안 4곡 전부 포함
+
+
+def test_require_ids_forced_into_tail_when_pool_tight():
+    # 곡 수 == 초안 수면 셋 전체가 초안 곡이어야 한다
+    pool = [track(id=f"t{i}", camelot="8A", artist=f"a{i}") for i in range(10)]
+    require = {"t2", "t5", "t8"}
+    seq = sequence_tracks(pool, 3, RULES, RULES["curves"]["flat"],
+                          require_ids=require, rng=random.Random(1))
+    assert {t.id for t in seq} == require
+
+
+def test_require_ids_bypass_floor():
+    # 바닥선을 아주 낮게 잡아도 초안 곡은 강제 포함된다
+    rules = {**RULES, "constraints": {**RULES["constraints"],
+                                      "max_transition_cost": 0.01}}
+    pool = [track(id=f"t{i}", camelot=f"{i % 12 + 1}A", bpm=120 + i * 2,
+                  artist=f"a{i}") for i in range(15)]
+    require = {"t0", "t9", "t14"}
+    seq = sequence_tracks(pool, 8, rules, RULES["curves"]["flat"],
+                          require_ids=require, rng=random.Random(1))
+    assert require <= {t.id for t in seq}
+
+
 # ---- 풀 구성 ----
 
 def _row(id="t1", **kw):
@@ -588,7 +622,7 @@ def test_transitions_data_and_set_payload():
     assert payload["tracks"][0] == {
         "position": 1, "id": "a", "name": "a", "artist": "a",
         "camelot": "8A", "bpm": 120, "energy": 0.7, "year": 2020,
-        "genres": ["deep house"], "buckets": ["house"],
+        "genres": ["deep house"], "buckets": ["house"], "required": False,
     }
     import json as json_mod
     json_mod.dumps(payload)  # 직렬화 가능해야 함

@@ -20,7 +20,9 @@ CLI 옵션: `--minutes N | --tracks N`, `--bucket X`(반복 = OR,
 수집값, 미수집 아티스트는 ISRC 폴백; 국가 요청엔 버킷보다 이쪽이 정확),
 `--slot X`(반복 가능), `--curve X`, `--seed-track <spotify_id>`,
 `--seed N`, `--json`, `--json-out PATH`, `--candidates N`,
-`--create "이름"`, `--description "문구"`.
+`--create "이름"`, `--description "문구"`,
+`--require-track <spotify_id>`(반복 = 초안/랜드마크 곡, 반드시 포함),
+`--from-playlist <URL|ID>`(플레이리스트 곡 전부를 초안으로 읽어 포함).
 
 - **버킷** (Beatport 체계, 복수 매치): house, deep_house, tech_house,
   funky_house, jackin_house, bass_house, progressive_house, afro_house,
@@ -36,6 +38,12 @@ CLI 옵션: `--minutes N | --tracks N`, `--bucket X`(반복 = OR,
 - **슬롯**: opener / warmup / peak / afterhours / closer
 - **BPM 프로파일**: 버킷 지정 시 자동 적용 (dnb 160~184, house 115~132
   등 — `config/sequence.yaml`의 `genre_profiles`가 최신값)
+- **초안(랜드마크)**: 사용자가 "이 곡들 넣어서 만들어줘" 하면
+  `--require-track <id>`(여러 개) 또는 `--from-playlist <URL>`. 그 곡들은
+  에너지 곡선에 맞는 위치로 분산 배치되고 반드시 포함된다(슬롯/버킷
+  필터 면제, 거친 전이는 리포트에 ★로 표시·경고). JSON의 `required_placed
+  /required_total`로 전부 들어갔는지 확인 가능. 초안 곡은 좋아요 목록에
+  있고 보강 완료된 것이어야 함(아니면 배치 불가 오류).
 
 ## 레시피 A — 자유 텍스트 → 조건
 
