@@ -1,65 +1,68 @@
-# 시퀀싱 규칙 — 자유롭게 수정 후 `uv run mixmaster sequence` 재실행.
-# 설계 근거·용어는 docs/phase4-design.md 참고. CLI 옵션이 set/pool을 덮어쓴다.
+# Sequencing rules — edit freely, then re-run `uv run mixmaster sequence`.
+# See docs/phase4-design.md for the design rationale and terminology. CLI options override set/pool here.
 #
-# 확정 결정 (2026-07-04): 90분 기본, 에너지 곡선만 사용(슬롯 아크 없음),
-# Camelot min_score 0.4 하드 컷, 부스트(+2/+7) 셋당 4회, BPM ±6%,
-# 같은 키 연속 제한 없음, 같은 아티스트 연속 3곡까지 허용(간격 제한 없음),
-# 축 없는 곡 제외, vocal_risk 사용, 실행마다 변화(--seed로 고정).
+# Locked-in decisions (2026-07-04): 90-minute default set, energy curve only
+# (no slot arcs), Camelot min_score hard cutoff of 0.4, boost moves (+2/+7)
+# capped at 4 per set, BPM tolerance ±6%, no limit on same-key runs,
+# same-artist runs allowed up to 3 tracks (no gap requirement),
+# tracks without mixing axes are excluded, vocal_risk is used,
+# every run varies unless pinned with --seed.
 
 set:
-  minutes: 90          # 셋 길이 (duration 합산). --tracks 지정 시 곡 수 우선
-  curve: classic       # curves 항목 이름
-  playlist_prefix: "MM · "   # --create 이름 앞에 자동으로 붙는 관리 태그
-                             # (Spotify API가 폴더를 미지원해 폴더 대용)
+  minutes: 90          # Set length (sum of track durations). If --tracks is given, track count takes priority
+  curve: classic       # Name of an entry under `curves`
+  playlist_prefix: "MM · "   # Auto-prepended to the playlist name on --create
+                             # (stands in for folders, since the Spotify API doesn't support them)
 
-curves:                # [위치 비율 0~1, 목표 에너지] 좌표 — 선형 보간
-  classic: [[0.0, 0.45], [0.66, 0.95], [1.0, 0.55]]   # 피크가 셋의 2/3 지점
-  linear:  [[0.0, 0.35], [1.0, 0.90]]                  # 단조 상승 (워밍업 셋)
+curves:                # [position ratio 0-1, target energy] coordinates — linearly interpolated
+  classic: [[0.0, 0.45], [0.66, 0.95], [1.0, 0.55]]   # peak sits two-thirds of the way through the set
+  linear:  [[0.0, 0.35], [1.0, 0.90]]                  # steady build (good for a warm-up set)
   wave:    [[0.0, 0.50], [0.25, 0.80], [0.45, 0.60], [0.75, 0.95], [1.0, 0.60]]
-  flat:    [[0.0, 0.75], [1.0, 0.75]]                  # 피크타임 유지
+  flat:    [[0.0, 0.75], [1.0, 0.75]]                  # holds at peak-time energy throughout
 
 pool:
-  slots: []            # track_class.dj_slots 필터 (빈 목록 = 전체)
-  buckets: []          # 허용 버킷 (빈 목록 = 전체)
-  require_mixing_axes: true   # camelot+bpm+energy 없는 곡 제외 (확정)
+  slots: []            # Filter on track_class.dj_slots (empty list = all slots)
+  buckets: []          # Allowed genre buckets (empty list = all buckets)
+  require_mixing_axes: true   # Excludes tracks missing camelot+bpm+energy (locked-in decision)
 
 transitions:
   camelot:
-    scores:            # 이동 → 0~1 점수. 없는 이동은 0 (min_score에 걸려 금지)
-      same: 1.0        # 같은 키
-      up1: 0.9         # +1 도미넌트 (에너지 업)
-      down1: 0.9       # -1 서브도미넌트 (에너지 다운)
-      relative: 0.85   # 상대 장/단조 (8A<->8B)
-      diagonal: 0.7    # 대각선 — B→A는 +1, A→B는 -1 방향만
-      boost2: 0.55     # +2 에너지 부스트 (2반음)
-      drop2: 0.45      # -2 에너지 드롭
-      boost7: 0.4      # +7 부스트 (1반음) — 짧은 전환 한정
-      parallel: 0.3    # 병행 장/단조 (같은 으뜸음, A→B +3 / B→A -3)
-      mediant: 0.15    # +4 — 실험적
-    min_score: 0.4     # 이 미만 이동은 금지 (key_confidence 낮으면 완화)
-    confidence_floor: 0.5   # key_confidence < 이 값이면 키 판정을 중립화
+    scores:            # Move -> score from 0 to 1. Any move not listed here scores 0 (banned by min_score)
+      same: 1.0        # same key
+      up1: 0.9         # +1 dominant (energy up)
+      down1: 0.9       # -1 subdominant (energy down)
+      relative: 0.85   # relative major/minor (8A<->8B)
+      diagonal: 0.7    # diagonal move — B->A only in the +1 direction, A->B only in the -1 direction
+      boost2: 0.55     # +2 energy boost (2 semitones)
+      drop2: 0.45      # -2 energy drop
+      boost7: 0.4      # +7 boost (1 semitone) — reserve for short transitions
+      parallel: 0.3    # parallel major/minor (same root, A->B is +3 / B->A is -3)
+      mediant: 0.15    # +4 — experimental
+    min_score: 0.4     # moves scoring below this are forbidden (relaxed automatically when key_confidence is low)
+    confidence_floor: 0.5   # if key_confidence is below this, the key judgment is treated as neutral
   bpm:
-    seamless_pct: 2    # 이내는 비용 0
-    max_pct: 6         # 하드 경계 (CDJ ±6 관례 = 1반음)
-    allow_half_double: true   # 87<->174 같은 반/배속 매칭 허용
-  era:                 # 출시연도 — 프로덕션 시대 결 (weights.era: 0 = 끔)
-    window_years: 3    # 이내는 무비용 (MIR ±3년 관례)
-    cap_years: 15      # 여기서 최대 비용, 그 너머는 동일
-                       # 연도는 FreqBlog/Musicae 중 이른 값, 컴필레이션
-                       # 앨범 연도(재발매)는 불신 → 중립 처리
+    seamless_pct: 2    # within this percentage, BPM cost is 0
+    max_pct: 6         # hard boundary (matches the CDJ ±6 convention = 1 semitone)
+    allow_half_double: true   # allow half/double-time matches, e.g. 87<->174
+  era:                 # release year — keeps the production era coherent (weights.era: 0 disables this)
+    window_years: 3    # within this many years, era cost is 0 (matches the common ±3-year MIR convention)
+    cap_years: 15      # cost maxes out at this many years; beyond it, cost stays the same
+                       # uses the earlier of the FreqBlog/Musicae year; compilation
+                       # album years (reissues) aren't trusted, so they're treated as neutral
 
 constraints:
-  max_artist_run: 3         # 같은 아티스트 연속 상한 (미니셋 허용)
-  artist_min_gap: 0         # 연속이 아닌 재등장 최소 간격 (0 = 제한 없음)
-  max_boost_moves: 4        # +2/+7 합산 셋당 상한
-  max_same_key_run: 0       # 같은 키 연속 상한 (0 = 제한 없음)
-  vocal_risk_threshold: 0.6 # 인접 두 곡 모두 초과 시 보컬 겹침 페널티
-  max_transition_cost: 0.9  # 품질 바닥선 — 넘는 전이로 채우느니 미완성 종료
-                            # (0/미설정 = 무제한. 미완성은 리포트·설명란에 표시)
+  max_artist_run: 3         # max consecutive tracks by the same artist (mini-sets allowed)
+  artist_min_gap: 0         # min gap before an artist can reappear non-consecutively (0 = no limit)
+  max_boost_moves: 4        # cap on combined +2/+7 moves per set
+  max_same_key_run: 0       # cap on consecutive same-key tracks (0 = no limit)
+  vocal_risk_threshold: 0.6 # penalizes vocal clashes when both adjacent tracks exceed this
+  max_transition_cost: 0.9  # quality floor — better to end the set unfinished than force in a transition worse than this
+                            # (0/unset = no limit. Unfinished sets are flagged in the report and description)
 
 genre_profiles:
-  # --bucket 요청 시 풀에 적용되는 버킷별 BPM 범위 [이상, 미만).
-  # half/double 인정 (87 하프타임 dnb는 174로 취급). 값은 관례 기반 제안.
+  # BPM range [inclusive, exclusive) applied to the pool per bucket when --bucket is requested.
+  # Half/double-time is recognized (e.g. a half-time 87 BPM dnb track counts as 174).
+  # Values are suggestions based on genre convention.
   dnb:                [160, 184]
   uk_garage_bassline: [126, 142]
   house:              [115, 132]
@@ -74,9 +77,10 @@ genre_profiles:
   hiphop:             [70, 110]
 
 bucket_affinity:
-  # 인접(호환) 버킷 — 그룹 밖 전환은 페널티. 복수 버킷이라 같은 상위
-  # 버킷(house 등)을 공유하면 자동 무비용 — 여기엔 패밀리 간 다리만.
-  # 한쪽 방향만 적으면 됨 (코드가 양방향으로 확인).
+  # Adjacent (compatible) buckets — transitions outside a group are penalized. Since a track
+  # can belong to multiple buckets, sharing a parent bucket (e.g. house) is already cost-free —
+  # this section only needs to define the bridges between families.
+  # List each pair in one direction only (the code checks both directions).
   groups:
     house:              [uk_garage_bassline, nu_disco_disco, indie_dance, electro]
     tech_house:         [techno_peak, minimal_deep_tech]
@@ -105,26 +109,26 @@ bucket_affinity:
     african:            [caribbean]
     dance_electro_pop:  [pop]
     band:               [pop]
-  adjacent_penalty: 0.15    # 인접 버킷 전환
-  other_penalty: 0.60       # 그 외 전환 (etc 포함)
+  adjacent_penalty: 0.15    # penalty for a transition between adjacent buckets
+  other_penalty: 0.60       # penalty for any other transition (including etc)
 
-weights:                    # 비용 성분 배합 (합이 1일 필요 없음)
+weights:                    # how the cost components are blended (doesn't need to sum to 1)
   key: 0.40
   bpm: 0.25
-  energy_continuity: 0.10   # 인접 곡 에너지 연속성
-  genre: 0.35               # 곡 단위 장르 겹침 (버킷보다 세밀한 결 유지)
-  era: 0.15                 # 출시연도 근접 (0 = 끔)
-  blendability: 0.10        # Musicae 점수 (없으면 중립 0.3)
+  energy_continuity: 0.10   # energy continuity between adjacent tracks
+  genre: 0.35               # track-level genre overlap (finer-grained than bucket matching)
+  era: 0.15                 # closeness of release year (0 disables this)
+  blendability: 0.10        # Musicae score (neutral 0.3 if missing)
   vocal_overlap: 0.10
-  curve: 0.60               # 에너지 곡선 목표 편차 (위치 비용)
+  curve: 0.60               # deviation from the target energy curve (a positional cost)
 
 search:
   beam_width: 40
   expand_per_beam: 8
-  jitter: 0.05              # 실행 간 다양성 (0 = 항상 같은 셋, --seed로 고정)
+  jitter: 0.05              # variety between runs (0 = always the same set; pin with --seed for reproducibility)
 
-# 초안/랜드마크 곡 (--require-track / --from-playlist)
+# Draft/landmark tracks (--require-track / --from-playlist)
 seed_draft:
-  bonus: 0.5               # 필수 곡 선호 가중 — 클수록 앞쪽에 몰리고, 작을수록
-                          #   에너지 곡선에 순수하게 맞춰 분산됨
-  bad_transition_penalty: 5.0  # 금지 전이라도 필수 곡은 배치 (이 비용으로)
+  bonus: 0.5               # preference weight for required tracks — higher pulls them earlier,
+                          #   lower spreads them out to fit the energy curve more naturally
+  bad_transition_penalty: 5.0  # required tracks are placed even via a forbidden transition (at this cost)

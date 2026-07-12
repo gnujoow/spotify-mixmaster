@@ -1,24 +1,29 @@
-# 분류 규칙 — 자유롭게 수정 후 `uv run mixmaster classify` 재실행 (멱등).
+# Classification rules — edit freely, then rerun `uv run mixmaster classify` (idempotent).
 #
-# genre_buckets: 곡 태그 풀(Musicae 곡 장르 → 아티스트 Last.fm 태그 +
-#   FreqBlog genre 폴백)에 키워드가 **단어 경계**로 매치되는 첫 버킷.
-#   **위에서부터 우선순위** — 구체적 버킷을 넓은 버킷보다 위에 둘 것.
+# genre_buckets: the first bucket whose keyword matches, on a **word
+#   boundary**, a track's tag pool (Musicae track genre → artist
+#   Last.fm tags + FreqBlog genre fallback).
+#   **Priority runs top to bottom** — put specific buckets above broader ones.
 #
-# 2026-07-04: Beatport 스토어 장르 카테고리 전체로 재구성 (사용자 요청).
-#   전반부 = Beatport 일렉트로닉 장르 (세부 → 포괄 순),
-#   후반부 = Beatport Open-Format(hiphop/rnb/latin/caribbean/african/pop)
-#   + 라이브러리 유지용 비-Beatport 버킷 (k, jazz, band).
-#   버킷 이름을 바꾸면 config/sequence.yaml의 bucket_affinity도 맞출 것.
+# 2026-07-04: restructured around Beatport's full store genre category
+#   list (user request). First half = Beatport electronic genres
+#   (specific → broad), second half = Beatport Open-Format
+#   (hiphop/rnb/latin/caribbean/african/pop) + non-Beatport buckets kept
+#   for library coverage (k, jazz, band).
+#   If you rename a bucket, also update bucket_affinity in
+#   config/sequence.yaml.
 #
-# dj_slots: 슬롯마다 조건 세트 목록 — 세트 중 **하나만** 전부 만족하면
-#   매치(OR). 첫 세트는 Musicae DJ 점수 기반(있는 곡 688+), 둘째 세트는
-#   수치 범위 폴백(FreqBlog만 있는 곡). 범위는 [이상, 미만).
-#   사용 가능한 축: energy/valence/danceability (0~1), bpm,
-#   그리고 Musicae 점수: peak_time, warmup, dance_floor, hype, groove,
+# dj_slots: each slot has a list of condition sets — fully satisfying
+#   **any one** set counts as a match (OR). The first set is based on
+#   Musicae DJ scores (688+ tracks have them), the second set is a
+#   numeric-range fallback (tracks with only FreqBlog data). Ranges
+#   are [inclusive, exclusive).
+#   Available axes: energy/valence/danceability (0-1), bpm, and
+#   Musicae scores: peak_time, warmup, dance_floor, hype, groove,
 #   chill, aggressive, blendability, vocal_risk.
 
 genre_buckets:
-  # ---- 하우스 계열 (세부 먼저) ----
+  # ---- House family (specific first) ----
   amapiano:            [amapiano]
   afro_house:          [afro house, afro tech, 3 step, 3-step]
   organic_house_downtempo: [organic house, downtempo]
@@ -30,28 +35,28 @@ genre_buckets:
   progressive_house:   [progressive house, prog house]
   melodic_house_techno: [melodic house, melodic techno]
   mainstage:           [big room, mainstage, festival edm]
-  # ---- 테크노/트랜스 계열 ----
+  # ---- Techno/trance family ----
   hard_techno:         [hard techno, schranz, industrial techno]
-  techno_peak:         [peak time techno, driving techno, techno]   # techno = 대표 버킷
+  techno_peak:         [peak time techno, driving techno, techno]   # techno = primary bucket
   techno_deep:         [raw techno, deep techno, hypnotic techno, dub techno, minimal techno, detroit techno]
   minimal_deep_tech:   [deep tech, minimal house, minimal]
   psy_trance:          [psytrance, psy-trance, psy trance, goa]
   trance:              [trance, uplifting trance, vocal trance]
-  # ---- 베이스/브레이크 계열 ----
+  # ---- Bass/breaks family ----
   uk_garage_bassline:  [uk garage, garage, bassline, 2-step, 2 step, speed garage, uk funky]
   dnb:                 [drum and bass, dnb, liquid funk, liquid dnb, neurofunk, jungle, jump up, drumstep, rollers]
   deep_dubstep_grime:  [grime, deep dubstep, "140"]
   dubstep:             [dubstep, brostep, riddim, deathstep, melodic dubstep]
   breaks_uk_bass:      [breakbeat, breaks, uk bass, ghetto tech, ghettotech, big beat, nu skool breaks]
   bass_club:           [bass music, jersey club, baile funk, juke, footwork, club]
-  # ---- 기타 일렉트로닉 ----
+  # ---- Other electronic ----
   electro:             [electro, detroit electro, electro funk]
   hard_dance:          [hardcore, hardstyle, gabber, happy hardcore, hard dance, rawstyle, neo rave]
   indie_dance:         [indie dance, nu rave, indietronica]
   electronica:         [electronica, idm, ambient, leftfield, glitch, trip hop, trip-hop]
   nu_disco_disco:      [nu-disco, nu disco, disco, boogie, funk, city pop, citypop]
-  house:               [house]   # 하우스 포괄 그물 — 세부 하우스 뒤에
-  # ---- Open-Format + 라이브러리 유지 버킷 ----
+  house:               [house]   # broad house catch-all — after specific house genres
+  # ---- Open-Format + library-retention buckets ----
   k:                   [k-pop, kpop, k-indie, korean, k-r&b, k-rap, khiphop]
   hiphop:              [hip hop, hip-hop, rap, boom bap, trap, g-funk]
   rnb:                 [r&b, rnb, soul, neo-soul, neo soul, motown, quiet storm]
@@ -62,12 +67,12 @@ genre_buckets:
   jazz:                [jazz, bossa, swing, fusion]
   band:                [rock, indie rock, punk, metal, shoegaze, grunge, emo]
   dance_electro_pop:   [electropop, electro pop, dance pop, synthpop, synth-pop]
-  pop:                 [pop, dance, electronic]   # 가장 넓은 그물 — 맨 뒤
+  pop:                 [pop, dance, electronic]   # broadest catch-all — goes last
 
 dj_slots:
   opener:
-    - { warmup: [0.50, 1.01], energy: [0.0, 0.50] }   # 점수 기반
-    - { energy: [0.0, 0.45], bpm: [60, 118] }          # 수치 폴백
+    - { warmup: [0.50, 1.01], energy: [0.0, 0.50] }   # score-based
+    - { energy: [0.0, 0.45], bpm: [60, 118] }          # numeric fallback
   warmup:
     - { warmup: [0.55, 1.01] }
     - { energy: [0.40, 0.65], bpm: [110, 124] }

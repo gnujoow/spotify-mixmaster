@@ -1,15 +1,16 @@
-"""Musicae vs FreqBlog 커버리지·정확도 비교 (Phase 2 어댑터 선택용).
+"""Musicae vs FreqBlog coverage/accuracy comparison (for Phase 2 adapter selection).
 
-좋아요 곡에서 시드 고정 랜덤 샘플을 뽑아 세 소스에 같은 곡을 조회한다:
+Draws a seeded random sample from Liked Songs and looks up the same tracks
+across three sources:
 - Musicae DJ API        GET /v2/audio-analysis/{spotify_id}
-- Musicae Spotify 호환   GET /v1/audio-features/{spotify_id}
+- Musicae Spotify-compatible   GET /v1/audio-features/{spotify_id}
 - FreqBlog              GET /lookup?track=..&artist=..
 
-RapidAPI 상품(Musicae 둘)은 각각 별도 구독이라, 구독 안 된 쪽은
-연속 401/403을 감지해 자동으로 건너뛴다.
+The two Musicae RapidAPI products are separate subscriptions, so whichever
+one isn't subscribed gets auto-skipped after detecting consecutive 401/403s.
 
-사용: uv run python scripts/compare_enrichment.py [--limit 50] [--seed 42]
-상세 결과는 data/enrichment_comparison.json 에 저장된다.
+Usage: uv run python scripts/compare_enrichment.py [--limit 50] [--seed 42]
+Detailed results are saved to data/enrichment_comparison.json.
 """
 
 from __future__ import annotations
@@ -27,9 +28,9 @@ from mixmaster.config import load_config
 MUSICAE_DJ_HOST = "dj-track-audio-analysis-api.p.rapidapi.com"
 MUSICAE_SP_HOST = "spotify-extended-audio-features-api.p.rapidapi.com"
 FREQBLOG_URL = "https://api.freqblog.com/lookup"
-REQUEST_DELAY = 0.3  # 초 — 무료 티어에 부담 주지 않기
+REQUEST_DELAY = 0.3  # seconds — don't hammer the free tier
 
-# Spotify 스키마(key 0-11 + mode) → Camelot 변환표
+# Spotify schema (key 0-11 + mode) → Camelot conversion table
 _CAMELOT_MAJOR = ["8B", "3B", "10B", "5B", "12B", "7B", "2B", "9B", "4B", "11B", "6B", "1B"]
 _CAMELOT_MINOR = ["5A", "12A", "7A", "2A", "9A", "4A", "11A", "6A", "1A", "8A", "3A", "10A"]
 
@@ -56,7 +57,7 @@ def sample_tracks(db_path, n: int, seed: int) -> list[dict]:
 
 
 class Source:
-    """소스별 조회 + 연속 인증 실패 시 자동 비활성화."""
+    """Per-source lookup + auto-disable on consecutive auth failures."""
 
     def __init__(self, name: str):
         self.name = name
@@ -68,7 +69,7 @@ class Source:
             return {"status": "skipped"}
         started = time.monotonic()
         resp = None
-        for attempt in range(2):  # 콜드 캐시 타임아웃 1회 재시도
+        for attempt in range(2):  # retry once for cold-cache timeouts
             try:
                 resp = self._request(http, track)
                 break
@@ -160,7 +161,7 @@ class FreqBlog(Source):
         )
 
     def _parse(self, data):
-        # 필드명이 문서 밖 케이스일 수 있어 흔한 이름을 순서대로 시도
+        # Field names may fall outside the documented cases, so try common names in order
         def pick(*names):
             for n in names:
                 if data.get(n) is not None:
@@ -181,7 +182,7 @@ def bpm_match(a, b) -> bool | None:
     if not a or not b:
         return None
     a, b = float(a), float(b)
-    for factor in (1.0, 2.0, 0.5):  # half/double-time 인정
+    for factor in (1.0, 2.0, 0.5):  # allow half/double-time matches
         if abs(a * factor - b) / max(a * factor, b) <= 0.03:
             return True
     return False
@@ -195,7 +196,7 @@ def main() -> None:
 
     cfg = load_config()
     if not (cfg.musicae_api_key and cfg.freqblog_api_key):
-        raise SystemExit("config.toml [enrichment]에 두 API 키가 필요합니다.")
+        raise SystemExit("config.toml [enrichment] must have both API keys set.")
 
     tracks = sample_tracks(cfg.db_path, args.limit, args.seed)
     sources = [
@@ -218,14 +219,14 @@ def main() -> None:
             )
             print(f"[{i}/{len(tracks)}] {track['artist']} - {track['name']}  {marks}")
 
-    # ---- FreqBlog 202(온디맨드 분석 큐잉) 재조회: 몇 분 대기 후 최대 2회 ----
+    # ---- Re-poll FreqBlog 202s (on-demand analysis queued): wait a few minutes, up to 2 retries ----
     freq = next(s for s in sources if s.name == "freqblog")
     for repoll in range(1, 3):
         pending = [r for r in rows if r["freqblog"].get("status") == 202]
         if not pending or freq.disabled:
             break
         wait = 180
-        print(f"\nFreqBlog 분석 대기 중인 곡 {len(pending)}개 — {wait}초 후 재조회 ({repoll}/2)")
+        print(f"\n{len(pending)} tracks pending FreqBlog analysis — re-polling in {wait}s ({repoll}/2)")
         time.sleep(wait)
         with httpx.Client(timeout=30) as http:
             for r in pending:
@@ -235,9 +236,9 @@ def main() -> None:
                     r["freqblog"] = result
                 time.sleep(REQUEST_DELAY)
 
-    # ---- 요약 ----
+    # ---- Summary ----
     out = {"sample": len(rows), "sources": {}, "agreement": {}, "rows": rows}
-    print("\n=== 커버리지 ===")
+    print("\n=== Coverage ===")
     for src in sources:
         hits = [r for r in rows if r[src.name].get("status") == 200 and r[src.name].get("bpm")]
         misses = [r for r in rows if r[src.name].get("status") not in (200, "skipped")]
@@ -249,7 +250,7 @@ def main() -> None:
             "median_ms": median,
             "disabled": src.disabled,
         }
-        # 필드 채움율 — 200 응답 중 각 축이 실제로 값이 있는 비율
+        # Field fill rate — how often each axis actually has a value among 200 responses
         fills = {}
         ok_rows = [r[src.name] for r in rows if r[src.name].get("status") == 200]
         for field in ("bpm", "camelot", "energy", "mood", "genre"):
@@ -257,19 +258,19 @@ def main() -> None:
             fills[field] = f"{filled}/{len(ok_rows)}"
         out["sources"][src.name]["fills"] = fills
         ingested = sum(1 for r in rows if r[src.name].get("after_ingest"))
-        note = f" (비활성화됨: {src.disabled})" if src.disabled else ""
+        note = f" (disabled: {src.disabled})" if src.disabled else ""
         if ingested:
-            note += f" [재조회로 채워진 곡 {ingested}]"
+            note += f" [{ingested} tracks filled by re-poll]"
         print(
             f"{src.name:18} {len(hits)}/{len(rows)} ({len(hits)/len(rows)*100:.0f}%)"
-            f"  중앙 응답 {median}ms{note}"
+            f"  median response {median}ms{note}"
         )
-        print(f"    채움율: {fills}")
+        print(f"    fill rate: {fills}")
         for r in misses[:10]:
             t = r["track"]
             print(f"    miss[{r[src.name].get('status')}] {t['artist']} - {t['name']}")
 
-    print("\n=== 소스 간 일치도 (둘 다 응답한 곡 기준) ===")
+    print("\n=== Cross-source agreement (tracks where both responded) ===")
     pairs = [
         ("musicae_dj", "freqblog"),
         ("musicae_spotify", "freqblog"),
@@ -289,12 +290,12 @@ def main() -> None:
         out["agreement"][f"{a}~{b}"] = {
             "n": len(both), "bpm": bpm_ok, "camelot_n": len(cam), "camelot": cam_ok,
         }
-        cam_txt = f", Camelot 일치 {cam_ok}/{len(cam)}" if cam else ""
-        print(f"{a} ~ {b}: BPM 일치 {bpm_ok}/{len(both)}{cam_txt}")
+        cam_txt = f", Camelot match {cam_ok}/{len(cam)}" if cam else ""
+        print(f"{a} ~ {b}: BPM match {bpm_ok}/{len(both)}{cam_txt}")
 
     result_path = cfg.data_dir / "enrichment_comparison.json"
     result_path.write_text(json.dumps(out, ensure_ascii=False, indent=2, default=str))
-    print(f"\n상세 결과 저장: {result_path}")
+    print(f"\nDetailed results saved: {result_path}")
 
 
 if __name__ == "__main__":

@@ -1,9 +1,10 @@
-"""Apify Musicae 액터 입력용 Spotify 트랙 ID 추출.
+"""Extract Spotify track IDs as input for the Apify Musicae actor.
 
-이미 musicae 테이블에 있는 곡은 제외하므로, 매달 실행하면 그달에
-새로 분석할 곡만 나온다 (월 $5 크레딧 ≈ 1,000곡 페이스).
+Excludes tracks already in the musicae table, so running this monthly
+yields only the tracks to newly analyze that month (a $5/month credit
+paces out to ~1,000 tracks).
 
-사용: uv run python scripts/export_ids.py --limit 1000 > musicae_batch.txt
+Usage: uv run python scripts/export_ids.py --limit 1000 > musicae_batch.txt
 """
 
 from __future__ import annotations
