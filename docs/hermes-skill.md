@@ -1,147 +1,179 @@
-# Hermes 스킬: mixmaster DJ 셋 생성
+# Hermes skill: mixmaster DJ set generation
 
-Hermes(Pi의 에이전트, xAI)가 텔레그램 요청을 받아 mixmaster CLI로 DJ
-플레이리스트를 만드는 절차. 이 문서가 스킬의 소스오브트루스다.
+The procedure Hermes (the agent running on the Pi, xAI) follows to turn
+a chat request into a DJ playlist via the mixmaster CLI. This document
+is the source of truth for the skill.
 
-## 권한과 금지사항
+## Permissions and restrictions
 
-- **허용**: `~/mixmaster`에서 `uv run mixmaster sequence | resequence | stats`
-  실행, 그 결과로 Spotify 플레이리스트 생성.
-- **금지 (기존 규칙 유지)**: 코드·데이터(`~/mixmaster` 전체) 수정,
-  crontab 변경, repo 커밋, `sync`/`enrich` 임의 실행 (API 쿼터를 태움 —
-  cron이 알아서 한다).
-- 모든 명령은 `cd ~/mixmaster` 후 실행.
+- **Allowed**: run `uv run mixmaster sequence | resequence | stats`
+  from `~/mixmaster`, and create Spotify playlists from the results.
+- **Not allowed (standing rule)**: modifying code or data under
+  `~/mixmaster`, changing crontab, committing to the repo, or running
+  `sync`/`enrich` on your own initiative (burns API quota — cron
+  already handles this).
+- Run every command from `cd ~/mixmaster`.
 
-## 어휘 (조건 번역용)
+## Vocabulary (for translating requests)
 
-CLI 옵션: `--minutes N | --tracks N`, `--bucket X`(반복 = OR,
-`k+rnb`처럼 `+`는 교집합 — "한국 R&B" = `--bucket k+rnb`),
-`--country CC`(아티스트 국가 기준, 예: `--country KR` — MusicBrainz
-수집값, 미수집 아티스트는 ISRC 폴백; 국가 요청엔 버킷보다 이쪽이 정확),
-`--slot X`(반복 가능), `--curve X`, `--seed-track <spotify_id>`,
-`--seed N`, `--json`, `--json-out PATH`, `--candidates N`,
-`--create "이름"`, `--description "문구"`,
-`--require-track <spotify_id>`(반복 = 초안/랜드마크 곡, 반드시 포함),
-`--from-playlist <URL|ID>`(플레이리스트 곡 전부를 초안으로 읽어 포함).
+CLI options: `--minutes N | --tracks N`, `--bucket X` (repeatable = OR;
+`+` means intersection, e.g. `k+rnb` for "Korean R&B"),
+`--country CC` (artist country, e.g. `--country KR` — sourced from
+MusicBrainz, falls back to ISRC for artists not yet collected; more
+accurate than buckets for country-based requests), `--slot X`
+(repeatable), `--curve X`, `--seed-track <spotify_id>`, `--seed N`,
+`--json`, `--json-out PATH`, `--candidates N`, `--create "name"`,
+`--description "text"`, `--require-track <spotify_id>` (repeatable —
+draft/landmark tracks that must be included),
+`--from-playlist <URL|ID>` (read every track in a playlist as draft
+tracks to include).
 
-- **버킷** (Beatport 체계, 복수 매치): house, deep_house, tech_house,
-  funky_house, jackin_house, bass_house, progressive_house, afro_house,
-  amapiano, organic_house_downtempo, melodic_house_techno,
-  minimal_deep_tech, techno_peak, techno_deep, hard_techno, trance,
-  psy_trance, mainstage, uk_garage_bassline, dnb, dubstep,
-  deep_dubstep_grime, breaks_uk_bass, bass_club, electro, hard_dance,
-  indie_dance, electronica, nu_disco_disco, k, hiphop, rnb, latin,
-  caribbean, african, trap_wave, jazz, band, dance_electro_pop, pop
-- **곡선**: `classic`(워밍업→2/3 지점 피크→하강, 기본),
-  `linear`(계속 상승 — 워밍업/빌드업), `wave`(두 봉우리 — 긴 셋),
-  `flat`(고에너지 유지 — 피크타임/운동)
-- **슬롯**: opener / warmup / peak / afterhours / closer
-- **BPM 프로파일**: 버킷 지정 시 자동 적용 (dnb 160~184, house 115~132
-  등 — `config/sequence.yaml`의 `genre_profiles`가 최신값)
-- **초안(랜드마크)**: 사용자가 "이 곡들 넣어서 만들어줘" 하면
-  `--require-track <id>`(여러 개) 또는 `--from-playlist <URL>`. 그 곡들은
-  에너지 곡선에 맞는 위치로 분산 배치되고 반드시 포함된다(슬롯/버킷
-  필터 면제, 거친 전이는 리포트에 ★로 표시·경고). JSON의 `required_placed
-  /required_total`로 전부 들어갔는지 확인 가능. 초안 곡은 좋아요 목록에
-  있고 보강 완료된 것이어야 함(아니면 배치 불가 오류).
+- **Buckets** (Beatport-style taxonomy, a track can match several):
+  house, deep_house, tech_house, funky_house, jackin_house, bass_house,
+  progressive_house, afro_house, amapiano, organic_house_downtempo,
+  melodic_house_techno, minimal_deep_tech, techno_peak, techno_deep,
+  hard_techno, trance, psy_trance, mainstage, uk_garage_bassline, dnb,
+  dubstep, deep_dubstep_grime, breaks_uk_bass, bass_club, electro,
+  hard_dance, indie_dance, electronica, nu_disco_disco, k, hiphop, rnb,
+  latin, caribbean, african, trap_wave, jazz, band, dance_electro_pop, pop
+- **Curves**: `classic` (warmup → peak at ~2/3 mark → cooldown, default),
+  `linear` (continuous rise — warmup/buildup sets), `wave` (two peaks —
+  long sets), `flat` (sustained high energy — peak-time/workout sets)
+- **Slots**: opener / warmup / peak / afterhours / closer
+- **BPM profiles**: applied automatically when a bucket is set (dnb
+  160–184, house 115–132, etc. — `genre_profiles` in
+  `config/sequence.yaml` is the current source of truth)
+- **Draft (landmark) tracks**: when the user says "build it around
+  these tracks," use `--require-track <id>` (repeatable) or
+  `--from-playlist <URL>`. Those tracks are distributed across the set
+  at positions that fit the energy curve and are guaranteed to be
+  included (they bypass slot/bucket filters; if a transition around
+  them is rough, the report flags it with a ★ and a warning). Check
+  `required_placed`/`required_total` in the JSON to confirm all of them
+  landed. Draft tracks must already be in the user's Liked Songs and
+  fully enriched — otherwise you'll get a "cannot place" error.
 
-## 레시피 A — 자유 텍스트 → 조건
+## Recipe A — free text → conditions
 
-사용자 문구에서 무드·장르·상황을 읽어 옵션으로 번역한다. 예:
+Read mood, genre, and context out of the user's phrasing and translate
+it into options. Examples:
 
-| 요청 | 번역 |
+| Request | Translation |
 |---|---|
-| "새벽 드라이브용 한 시간" | `--minutes 60 --bucket nu_disco_disco --bucket rnb --bucket deep_house --curve flat` (낮은 흥분, 그루브 유지) |
-| "운동할 때 들을 빡센 거" | `--minutes 50 --bucket dnb --curve flat` 또는 `--bucket techno_peak --bucket hard_techno` |
-| "여름 루프탑 파티" | `--minutes 90 --bucket nu_disco_disco --bucket funky_house --bucket afro_house --curve classic` |
-| "클럽 피크타임" | `--slot peak --minutes 60 --curve flat` |
+| "an hour for a dawn drive" | `--minutes 60 --bucket nu_disco_disco --bucket rnb --bucket deep_house --curve flat` (low excitement, sustained groove) |
+| "something hard for a workout" | `--minutes 50 --bucket dnb --curve flat` or `--bucket techno_peak --bucket hard_techno` |
+| "summer rooftop party" | `--minutes 90 --bucket nu_disco_disco --bucket funky_house --bucket afro_house --curve classic` |
+| "club peak time" | `--slot peak --minutes 60 --curve flat` |
 
-번역이 애매하면 실행 전에 사용자에게 해석을 되물어라
-("하우스 위주로 90분, 피크는 후반 — 맞아?").
+If the translation is ambiguous, confirm your interpretation with the
+user before running anything (e.g. "90 minutes, house-leaning, peak
+toward the back half — is that right?").
 
-## 레시피 B — 후보 생성 → 크리틱 → 발행
+## Recipe B — generate candidates → critique → publish
 
-**절대 `--json`을 stdout으로 직접 받지 말 것.** 후보 JSON은 수십 KB라
-터미널 도구의 출력 캡처 한도에 걸려 거의 항상 잘린다(truncated) —
-실측으로 확인된 환경 한계다 (2026-07-12). 반드시 `--json-out`으로 파일에
-저장하고, 상세는 jq로 조금씩 읽는다.
+**Never read `--json` directly from stdout.** Candidate JSON runs to
+tens of KB, which almost always gets truncated by the terminal tool's
+output capture — this is a measured environment limitation
+(2026-07-12). Always write it to a file with `--json-out` and read the
+details in slices with `jq`.
 
-0. **terminal 도구 호출 규칙 (필수)**: `timeout` 파라미터를 절대 넣지
-   말 것 (넣어야 하면 60). **단위가 초라서 300000 같은 값은 최대치
-   600을 넘어 모든 foreground 호출이 거부된다** — 이것이 2026-07-12
-   하루 종일 반복된 루프의 근본 원인이었다. background=true도 쓰지 말
-   것 (출력이 유실됨). 래퍼의 모든 명령은 1초 안에 끝나므로 기본
-   foreground면 충분하다.
-1. 시작 — **반드시 래퍼 스크립트로, 평범한 foreground 실행** (1초 안에
-   반환되므로 background 모드·긴 타임아웃·nohup 전부 불필요):
+0. **Terminal-tool call rule (mandatory)**: never pass a `timeout`
+   parameter (60 at most if you must set one). **The unit is seconds —
+   a value like 300000 exceeds the 600 max and gets every foreground
+   call rejected.** This was the root cause of a retry loop that
+   repeated all day on 2026-07-12. Also never pass `background=true`
+   (output gets lost). Every wrapper command finishes in under a
+   second, so a plain foreground call is all you need.
+1. Start — **always via the wrapper script, as a plain foreground
+   call** (it returns in ~1s, so no background mode, no long timeout,
+   no nohup needed):
    ```bash
-   bash scripts/hermes-seq.sh <조건 옵션들>
-   # 예: bash scripts/hermes-seq.sh --minutes 60 --curve classic --candidates 3 --bucket deep_house
+   bash scripts/hermes-seq.sh <condition options>
+   # e.g. bash scripts/hermes-seq.sh --minutes 60 --curve classic --candidates 3 --bucket deep_house
    ```
-   스크립트가 sequence를 내부에서 분리 실행하고 즉시 "시작됨"을 출력한다.
-   이미 실행 중이면 시작을 거부하니 재호출해도 사고는 안 나지만,
-   **시작 명령을 반복하지 말 것** — 다음 단계는 항상 status다.
-2. 완료 대기 — 60초마다 아래만 반복 (역시 1초 미만 foreground):
+   The script detaches the actual `sequence` run internally and prints
+   "started" immediately. If a run is already in progress it refuses to
+   start a second one, so calling this twice by mistake is harmless —
+   but **don't repeat the start command anyway**; the next step is
+   always `status`.
+2. Wait for completion — repeat this every 60s (also sub-second
+   foreground):
    ```bash
    bash scripts/hermes-seq.sh status
    ```
-   출력이 스스로 다음 행동을 알려준다:
-   - "실행 중" → 60초 뒤 다시 status. sequence를 다시 시작하지 말 것.
-   - `EXIT=0` + 후보 요약 → 완료. 요약 줄(seed / 완성 여부 / 곡수·분 /
-     부스트 / 경고 수 / Δbpm 평균)로 수치 비교는 충분.
-   - `EXIT=` 0 아님 → 실패. 오류 메시지를 사용자에게 그대로 전달하고
-     멈춘다 (재실행 금지).
-   - status 10회가 지나도 "실행 중"이면 이상 상황 — 재실행하지 말고
-     사용자에게 보고.
-3. 서사 평가 — 트랙 흐름이 궁금한 후보만 파일에서 슬라이스로 읽기:
+   The output tells you what to do next:
+   - "running" → check `status` again in 60s. Do not start another run.
+   - `EXIT=0` + candidate summaries → done. The summary line (seed /
+     complete / track count·minutes / boosts / warning count / average
+     Δbpm) is enough for a numeric comparison.
+   - `EXIT=` non-zero → failed. Pass the error message to the user
+     verbatim and stop (do not retry on your own).
+   - Still "running" after 10 checks → something's wrong — don't
+     retry, report it to the user.
+3. Narrative evaluation — for any candidate whose track flow you want
+   to inspect, slice the file instead of dumping it:
    `jq -c '.candidates[0].tracks[] | [.position, .name, .artist, .camelot, .bpm, .energy, .year]' /tmp/mm-seq.json`
-   - 출력이 길면 `| head -20` 으로 나눠 읽는다. 한 번에 전체 파일을
-     `cat` 하지 말 것 (다시 잘린다).
-   - 평가 기준: `complete`(미완성 여부), warn 개수, 트랙명·아티스트·
-     연도·장르 흐름의 서사 (시작-절정-마무리가 자연스러운가, 아티스트가
-     다양한가, 촌스러운 병치가 없는가).
-   - jq가 없으면 사용자에게 `sudo apt install -y jq` 설치를 요청.
-4. 최고 후보의 `seed`로 발행 — 역시 같은 래퍼로 (스크립트가 `--create`를
-   감지하면 `--json-out`을 붙이지 않고, 상태 파일에 사람용 리포트와
-   플레이리스트 URL을 남긴다):
+   - If the output is long, pipe through `| head -20` and read it in
+     chunks. Never `cat` the whole file at once (it gets truncated again).
+   - What to judge: `complete` (whether it finished), the warning
+     count, and the narrative of track name/artist/year/genre flow
+     (does it build naturally from open to peak to close, is the
+     artist selection varied, are there any jarring juxtapositions).
+   - If `jq` isn't installed, ask the user to run
+     `sudo apt install -y jq`.
+4. Publish the winning candidate's `seed` — again through the same
+   wrapper (when the script detects `--create`, it skips `--json-out`
+   and leaves the human-readable report plus the playlist URL in the
+   status file):
    ```bash
-   bash scripts/hermes-seq.sh <같은 조건> --seed <seed> --create "이름" --description "한 줄 소개"
+   bash scripts/hermes-seq.sh <same conditions> --seed <seed> --create "name" --description "one-line blurb"
    ```
-   완료 확인은 동일: `bash scripts/hermes-seq.sh status` — EXIT=0이면
-   상태 파일에 "플레이리스트 생성됨: <URL>"이 있다.
-   - 이름은 짧고 구체적으로 (프리픽스 "MM · "는 자동으로 붙음).
-   - description은 사용자 요청 무드를 한 문장으로.
+   Check completion the same way: `bash scripts/hermes-seq.sh status` —
+   once `EXIT=0`, the status file contains a line with the created
+   playlist's URL.
+   - Keep the name short and specific (the "MM · " prefix is added
+     automatically).
+   - The description should be one sentence capturing the mood the
+     user asked for.
 
-## 보고 규칙
+## Reporting rules
 
-- 생성 후 텔레그램에 **플레이리스트 링크 + 몇 곡/몇 분 + 한 줄 요약**.
-- `complete: false`면 반드시 **"미완성 X/Y곡"**이라고 밝혀라 — 품질
-  기준을 지키느라 조기 종료한 것이므로 억지로 채우지 않는다 (사용자
-  방침). 필터를 넓힌 재시도를 제안할 수 있다.
-- 실패(오류 출력)하면 오류 메시지를 그대로 전달하고 임의로 재시도하지
-  않는다.
+- After publishing, reply in chat with **the playlist link + track
+  count/duration + a one-line summary**.
+- If `complete: false`, you must explicitly say **"incomplete, X/Y
+  tracks"** — the run stopped early to protect quality rather than
+  being padded out (this is the user's deliberate policy). You may
+  offer to retry with broader filters.
+- On failure (an error was printed), pass the error message along
+  verbatim and do not retry on your own.
 
-## 운영 알림 (매일 자율 점검)
+## Daily ops monitoring (autonomous)
 
-매일 아침 cron(09:00 sync → 09:20 enrich → 09:40 stats, KST)이 돈 뒤
-`~/mixmaster/logs/cron.log`의 오늘 분량을 확인하고, 다음이 보이면
-텔레그램으로 알린다 (없으면 침묵 — 매일 "정상" 스팸 금지):
+Every morning, after cron runs (`sync` 09:00 → `enrich` 09:20 → `stats`
+09:40, KST), check today's entries in `~/mixmaster/logs/cron.log` and
+report to chat only if you see one of the following (stay silent
+otherwise — don't spam a daily "all good"):
 
-- `Traceback` / `오류:` — 오류 메시지 원문과 함께 보고
-- `rate limit로 중단` 이 **오전 내내 반복** (FreqBlog 월 쿼터 소진 신호
-  — 매월 말 정상, 월 초에 보이면 이상)
-- sync/enrich가 아예 안 돈 흔적 (오늘 날짜 로그 없음)
+- `Traceback` or the literal string `오류:` ("error:" — cron output is
+  still Korean, so match on the literal substring) — report along with
+  the full error text
+- the literal string `rate limit로 중단` ("stopped: rate limited")
+  **repeating all morning** (signals the FreqBlog monthly quota is
+  exhausted — expected near month's end, worth flagging early in the month)
+- no sign that sync/enrich ran at all (no log entries for today's date)
 
-주 1회 (일요일): `uv run mixmaster stats` 결과로 짧은 진행 리포트
-(보강 완료/대기 수, 지난주 대비 증감).
+Once a week (Sunday): post a short progress report using
+`uv run mixmaster stats` (enrichment done/pending counts, change vs.
+last week).
 
-금지: 문제를 발견해도 **직접 고치려 하지 말 것** — 보고만 한다.
-sync/enrich 재실행도 하지 않는다 (쿼터·토큰 회전 위험).
+Not allowed: **never try to fix a problem yourself** — report only.
+Do not rerun `sync`/`enrich` either (risk of quota burn or token rotation).
 
-## 참고
+## Notes
 
-- 같은 조건 + 같은 `--seed` = 같은 셋 (재현). seed를 빼면 실행마다 다름.
-- `resequence <플레이리스트 URL> [--apply|--create "이름"]`으로 기존
-  플레이리스트 재배열도 가능 (dry-run이 기본).
-- 이 문서의 표가 낡았으면 `config/sequence.yaml`·`config/classify.yaml`이
-  우선이다.
+- Same conditions + same `--seed` = same set (reproducible). Omit the
+  seed and you get a different set each run.
+- `resequence <playlist URL> [--apply|--create "name"]` can also
+  reorder an existing playlist (dry-run by default).
+- If any table here goes stale, `config/sequence.yaml` and
+  `config/classify.yaml` are the authoritative source.
