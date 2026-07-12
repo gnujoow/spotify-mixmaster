@@ -13,7 +13,7 @@ import time
 import httpx
 
 API_URL = "https://musicbrainz.org/ws/2/artist/"
-USER_AGENT = "mixmaster/0.1 (https://github.com/gnujoow/spotify-awesome-mix)"
+USER_AGENT = "mixmaster/0.1 (https://github.com/gnujoow/spotify-mixmaster)"
 MAX_RETRIES = 3
 REQUEST_DELAY = 1.1  # 초 — 1req/s 제한 준수
 MIN_SCORE = 90       # 검색 최상위 히트 신뢰 컷 (이름 동명이인 오매칭 방지)

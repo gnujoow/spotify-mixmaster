@@ -64,8 +64,8 @@ natural language.
 ## Install
 
 ```sh
-git clone https://github.com/gnujoow/spotify-awesome-mix.git
-cd spotify-awesome-mix
+git clone https://github.com/gnujoow/spotify-mixmaster.git
+cd spotify-mixmaster
 uv sync
 ```
 
