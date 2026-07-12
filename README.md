@@ -1,8 +1,9 @@
-# mixmaster
+# spotify-mixmaster
 
 Building a playlist takes real effort. For a DJ, the work is curation —
-picking the right tracks from a list, in the right order. mixmaster does
-it automatically from your Spotify Liked Songs, by genre and mood.
+picking the right tracks from a list, in the right order.
+spotify-mixmaster does it automatically from your Spotify Liked Songs,
+by genre and mood.
 
 A beam search assembles the tracklist from harmonic mixing (Camelot
 wheel), BPM flow, and an energy curve.
@@ -10,6 +11,9 @@ wheel), BPM flow, and an energy curve.
 Use it as a CLI, or hook it up to
 [hermes-agent](https://github.com/NousResearch/hermes-agent) and ask in
 natural language.
+
+🎧 **Example:** [chill jazz house](https://open.spotify.com/playlist/6oJVMfX44EsM5zmW09nIy9)
+— 28 tracks · 1 hr 33 min, an actual set built with `resequence`
 
 ```
  6. [ 5A 124.0 E0.92 2022] Work It Out     Trimtone     disco house  5A→5A same(1.00) Δbpm 0.0%
@@ -27,7 +31,7 @@ natural language.
 - **Genre buckets + DJ slots** — 40-ish Beatport-style buckets,
   opener-to-closer slot classification
 - **Draft workflow** — drop a few favorite tracks into a playlist and
-  mixmaster places them as landmarks, filling the gaps around them
+  the sequencer places them as landmarks, filling the gaps around them
 - **Quality floor** — refuses to force bad transitions; ends the set
   short rather than padding it
 - **Reproducible** — every run records its seed; same seed = same set
