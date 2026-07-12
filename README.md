@@ -1,14 +1,15 @@
 # mixmaster
 
-플레이리스트를 만드는 건 노력이 많이 들어요. DJ 관점에서는 리스트된
-음악에서 큐레이션하는 게 일이죠. 좋아하는 노래에서 장르·무드에 맞게
-자동으로 생성해보세요.
+Building a playlist takes real effort. For a DJ, the work is curation —
+picking the right tracks from a list, in the right order. mixmaster does
+it automatically from your Spotify Liked Songs, by genre and mood.
 
-하모닉 믹싱(Camelot 휠), BPM 흐름, 에너지 곡선을 기준으로 빔 서치가
-트랙리스트를 짭니다.
+A beam search assembles the tracklist from harmonic mixing (Camelot
+wheel), BPM flow, and an energy curve.
 
-CLI로도 사용할 수 있고, [hermes-agent](https://github.com/NousResearch/hermes-agent)를
-이용해서 사용할 수도 있어요.
+Use it as a CLI, or hook it up to
+[hermes-agent](https://github.com/NousResearch/hermes-agent) and ask in
+natural language.
 
 ```
  6. [ 5A 124.0 E0.92 2022] Work It Out     Trimtone     disco house  5A→5A same(1.00) Δbpm 0.0%
@@ -16,45 +17,51 @@ CLI로도 사용할 수 있고, [hermes-agent](https://github.com/NousResearch/h
 ★8. [ 6A 129.8 E0.95 2007] Girls Like Us   B15 Project  bassline     5A→6A up1(0.90) Δbpm 3.0%
 ```
 
-## 특징
+## Features
 
-- **하모닉 믹싱** — Camelot 휠 방향성 점수 (same/up1/relative/boost...)
-- **BPM 흐름** — ±6% 전이, half/double(87≈174) 매칭
-- **에너지 곡선** — classic(피크 후반) / linear / wave / flat, YAML로 커스텀
-- **장르 버킷 + DJ 슬롯** — Beatport 체계 40여 버킷, opener~closer 슬롯 분류
-- **초안 워크플로우** — 좋아하는 곡 몇 개를 플레이리스트에 넣어두면
-  랜드마크로 분산 배치하고 사이를 채워 완성
-- **품질 바닥선** — 기준 미달 전이로 억지로 채우지 않고 미완성으로 종료
-- **재현 가능** — 모든 실행에 seed 기록, 같은 seed = 같은 셋
-- 모든 규칙(가중치·제약·곡선·버킷)은 `config/*.yaml` — 코드 수정 없이 튜닝
+- **Harmonic mixing** — directional Camelot wheel scoring (same / up1 /
+  relative / boost …)
+- **BPM flow** — ±6% transitions with half/double-time matching (87 ≈ 174)
+- **Energy curves** — classic (late peak) / linear / wave / flat, or
+  define your own in YAML
+- **Genre buckets + DJ slots** — 40-ish Beatport-style buckets,
+  opener-to-closer slot classification
+- **Draft workflow** — drop a few favorite tracks into a playlist and
+  mixmaster places them as landmarks, filling the gaps around them
+- **Quality floor** — refuses to force bad transitions; ends the set
+  short rather than padding it
+- **Reproducible** — every run records its seed; same seed = same set
+- All rules (weights, constraints, curves, buckets) live in
+  `config/*.yaml` — tune without touching code
 
-## 사용하는 API
+## APIs used
 
-| API | 용도 | 무료 티어 |
+| API | Purpose | Free tier |
 |---|---|---|
-| [Spotify Web API](https://developer.spotify.com/documentation/web-api) | 좋아요 곡 수집, 플레이리스트 생성 (OAuth PKCE) | Dev Mode 하루 ~600 요청 (실측) |
-| [FreqBlog](https://freqblog.com) | BPM · Camelot 키 · 에너지 · 무드 (주 보강 소스) | 1,000요청/월, 온디맨드 분석 ~50곡/일 |
-| [Last.fm](https://www.last.fm/api) | 아티스트 태그 → 장르 분류 | 넉넉함 |
-| [MusicBrainz](https://musicbrainz.org/doc/MusicBrainz_API) | 아티스트 국가 (`--country` 필터) | 1 req/s, 키 불필요 |
-| [Musicae (Apify 액터)](https://apify.com/musicae/dj-track-audio-analyzer) — 선택 | 곡 단위 정밀 장르, DJ 점수 9종 | Apify 크레딧으로 월 ~1,000곡 |
+| [Spotify Web API](https://developer.spotify.com/documentation/web-api) | Liked Songs sync, playlist creation (OAuth PKCE) | ~600 req/day in Dev Mode (measured) |
+| [FreqBlog](https://freqblog.com) | BPM · Camelot key · energy · mood (primary enrichment) | 1,000 req/month, ~50 on-demand analyses/day |
+| [Last.fm](https://www.last.fm/api) | Artist tags → genre classification | generous |
+| [MusicBrainz](https://musicbrainz.org/doc/MusicBrainz_API) | Artist country (`--country` filter) | 1 req/s, no key |
+| [Musicae (Apify actor)](https://apify.com/musicae/dj-track-audio-analyzer) — optional | Per-track genres, 9 DJ scores | ~1,000 tracks/month on Apify credits |
 
-> **왜 서드파티 API인가?** Spotify가 2024-11-27부터 신규 앱의 Audio
-> Features / Audio Analysis / Recommendations를 차단했다 (대체 없음).
-> 2026-02 변경으로 아티스트 배치 조회·`genres` 필드도 사실상 사라져서,
-> BPM/키/에너지는 FreqBlog, 장르는 Last.fm 태그로 대체한다.
-> 상세는 [docs/api-responses.md](docs/api-responses.md) 참고.
+> **Why third-party APIs?** Spotify blocked Audio Features / Audio
+> Analysis / Recommendations for new apps on 2024-11-27, with no
+> replacement. The Feb 2026 changes also removed batch artist lookups
+> and effectively killed the `genres` field — so BPM/key/energy come
+> from FreqBlog and genres from Last.fm tags. Details in
+> [docs/api-responses.md](docs/api-responses.md).
 
-## Pre-requisite
+## Prerequisites
 
 - [uv](https://docs.astral.sh/uv/) + Python 3.12+
-- Spotify 계정과 [개발자 대시보드](https://developer.spotify.com/dashboard)에서
-  만든 앱의 Client ID (설정 방법은 아래)
-- [FreqBlog](https://freqblog.com) API 키 — BPM/키/에너지 보강
-- [Last.fm](https://www.last.fm/api/account/create) API 키 — 아티스트 태그
-- (선택) [Apify](https://apify.com/musicae/dj-track-audio-analyzer) 계정 —
-  Musicae 곡 단위 장르·DJ 점수 배치 분석
+- A Spotify account and an app Client ID from the
+  [developer dashboard](https://developer.spotify.com/dashboard) (setup below)
+- A [FreqBlog](https://freqblog.com) API key — BPM/key/energy enrichment
+- A [Last.fm](https://www.last.fm/api/account/create) API key — artist tags
+- (Optional) An [Apify](https://apify.com/musicae/dj-track-audio-analyzer)
+  account — Musicae per-track genre / DJ-score batch analysis
 
-## 설치
+## Install
 
 ```sh
 git clone https://github.com/gnujoow/mixmaster.git
@@ -62,130 +69,133 @@ cd mixmaster
 uv sync
 ```
 
-## 설정
+## Setup
 
-**1. Spotify 앱 등록** — <https://developer.spotify.com/dashboard> →
-Create app:
+**1. Register a Spotify app** — <https://developer.spotify.com/dashboard>
+→ Create app:
 
 - **Redirect URI**: `http://127.0.0.1:8888/callback`
-  (`localhost`는 신규 앱에서 거부됨 — 반드시 `127.0.0.1`)
-- API 선택 항목이 있으면 **Web API** 체크
-- 생성 후 **Client ID** 복사 (PKCE라 secret 불필요)
+  (`localhost` is rejected for new apps — it must be `127.0.0.1`)
+- If asked which APIs you need, check **Web API**
+- Copy the **Client ID** (PKCE flow — no client secret needed)
 
-**2. 설정 파일**
+**2. Config file**
 
 ```sh
 cp config.example.toml config.toml
 ```
 
-`config.toml`에 Spotify Client ID와 API 키 입력:
+Fill in your Client ID and API keys:
 
 ```toml
 [spotify]
 client_id = "..."
 
 [enrichment]
-freqblog_api_key = "..."   # BPM/키/에너지 보강
-lastfm_api_key = "..."     # 아티스트 태그 (https://www.last.fm/api/account/create)
-# musicae_api_key = "..."  # 선택
+freqblog_api_key = "..."   # BPM/key/energy enrichment
+lastfm_api_key = "..."     # artist tags (https://www.last.fm/api/account/create)
+# musicae_api_key = "..."  # optional
 ```
 
-## 실행
+## Run
 
 ```sh
-uv run mixmaster auth              # ① Spotify 로그인 (브라우저, 1회)
-uv run mixmaster sync              # ② 좋아요 곡 + 아티스트 태그 수집
-uv run mixmaster enrich --limit 30 # ③ BPM/키/에너지 보강 (매일 드립)
-uv run mixmaster classify          # ④ 장르 버킷 + DJ 슬롯 분류
-uv run mixmaster stats             # 진행 현황 확인
+uv run mixmaster auth              # 1. Spotify login (browser, once)
+uv run mixmaster sync              # 2. pull Liked Songs + artist tags
+uv run mixmaster enrich --limit 30 # 3. BPM/key/energy enrichment (daily drip)
+uv run mixmaster classify          # 4. genre buckets + DJ slots
+uv run mixmaster stats             # check progress
 ```
 
-- 모든 명령은 중간에 끊겨도 재실행하면 이어서 진행 (멱등, 429 시 우아한 중단)
-- `enrich --limit 30`은 FreqBlog 무료 티어(1,000/월)에 맞춘 페이스 —
-  **limit 없이 돌리면 한 달 쿼터를 하루에 태울 수 있다**
-- `sync`는 증분. 좋아요 해제까지 반영하려면 `sync --full`
+- Every command is resumable — interrupt it, run it again, it picks up
+  where it left off (idempotent upserts, graceful stop on 429)
+- `enrich --limit 30` matches the FreqBlog free tier (1,000/month).
+  **Running without `--limit` can burn a month of quota in a day**
+- `sync` is incremental; use `sync --full` to also reflect un-liked tracks
 
-## 셋 만들기
+## Build a set
 
 ```sh
-# 딥하우스 60분, 워밍업→피크→하강 곡선, 후보 3개 비교
+# 60 minutes of deep house, warmup→peak→cooldown curve, compare 3 candidates
 uv run mixmaster sequence --minutes 60 --curve classic --candidates 3 \
   --bucket deep_house --bucket organic_house_downtempo
 
-# 마음에 든 후보의 seed로 비공개 플레이리스트 생성
+# Recreate the candidate you liked by seed, publish as a private playlist
 uv run mixmaster sequence --minutes 60 --curve classic \
   --bucket deep_house --seed 549427 --create "Deep House 60"
 
-# 초안: 플레이리스트에 넣어둔 곡들을 반드시 포함해서 완성
+# Draft workflow: tracks in this playlist are guaranteed in the set
 uv run mixmaster sequence --minutes 60 --from-playlist <URL>
 
-# 기존 플레이리스트 재배열 (기본 dry-run)
-uv run mixmaster resequence <URL> [--apply | --create "이름"]
+# Reorder an existing playlist by the sequencing rules (dry-run by default)
+uv run mixmaster resequence <URL> [--apply | --create "name"]
 ```
 
-| 옵션 | 설명 |
+| Option | What it does |
 |---|---|
-| `--minutes N` / `--tracks N` | 셋 길이 (분 또는 곡 수) |
-| `--bucket X` | 장르 버킷 필터 (반복=OR, `k+rnb`처럼 `+`는 교집합) |
-| `--slot X` | DJ 슬롯 필터 (opener/warmup/peak/afterhours/closer) |
-| `--curve X` | 에너지 곡선 (classic/linear/wave/flat) |
-| `--country CC` | 아티스트 국가 (예: `KR`) |
-| `--candidates N` | 후보 N개 생성·비교 |
-| `--seed N` | 재현 (같은 조건+seed = 같은 셋) |
-| `--seed-track ID` | 이 곡으로 시작 |
-| `--require-track ID` / `--from-playlist REF` | 초안 곡 반드시 포함 (★ 표시) |
-| `--create "이름"` | 비공개 플레이리스트로 발행 |
-| `--json` / `--json-out PATH` | 구조화 출력 (에이전트 연동용) |
+| `--minutes N` / `--tracks N` | Set length (minutes or track count) |
+| `--bucket X` | Genre bucket filter (repeat = OR, `k+rnb` = intersection) |
+| `--slot X` | DJ slot filter (opener/warmup/peak/afterhours/closer) |
+| `--curve X` | Energy curve (classic/linear/wave/flat) |
+| `--country CC` | Artist country (e.g. `KR`) |
+| `--candidates N` | Generate and compare N candidates |
+| `--seed N` | Reproduce (same conditions + seed = same set) |
+| `--seed-track ID` | Start from this track |
+| `--require-track ID` / `--from-playlist REF` | Draft tracks, always included (marked ★) |
+| `--create "name"` | Publish as a private playlist |
+| `--json` / `--json-out PATH` | Structured output (for agent integrations) |
 
-## hermes-agent 연동
+## hermes-agent integration
 
-[hermes-agent](https://github.com/NousResearch/hermes-agent)를 쓰고
-있다면 스킬로 등록해 자연어로 셋 생성을 트리거할 수 있다:
+If you run [hermes-agent](https://github.com/NousResearch/hermes-agent),
+register the skill and trigger set generation in natural language:
 
-- 스킬 패키지: [`hermes/mixmaster-dj/SKILL.md`](hermes/mixmaster-dj/SKILL.md)
-- 상세 레시피(자연어→옵션 번역, 후보 크리틱 루프, 운영 알림):
-  [`docs/hermes-skill.md`](docs/hermes-skill.md)
-- 실행 래퍼: [`scripts/hermes-seq.sh`](scripts/hermes-seq.sh) —
-  에이전트 터미널 도구의 타임아웃/출력 잘림을 피하는 시작·폴링 2명령 체계
+- Skill package: [`hermes/mixmaster-dj/SKILL.md`](hermes/mixmaster-dj/SKILL.md)
+- Full recipes (natural language → options, candidate critique loop,
+  ops monitoring): [`docs/hermes-skill.md`](docs/hermes-skill.md)
+- Execution wrapper: [`scripts/hermes-seq.sh`](scripts/hermes-seq.sh) —
+  a start/poll two-command scheme that avoids agent terminal-tool
+  timeouts and output truncation
 
-## 헤드리스 운영
+## Headless operation
 
-PKCE라 client secret이 없다. 브라우저 있는 기기에서 `mixmaster auth` 후
-`data/tokens.json`을 서버로 복사하면 토큰 갱신이 헤드리스로 동작한다.
+PKCE means there is no client secret. Run `mixmaster auth` on a machine
+with a browser, copy `data/tokens.json` to the server, and token refresh
+works headless from then on.
 
-- ⚠️ **같은 토큰을 두 기기에서 동시에 갱신 금지** — refresh token 회전으로
-  한쪽이 무효화된다. 운영은 한쪽에서만.
-- cron 예시: 매일 `sync` → `enrich --limit 30` → `stats`
-  (FreqBlog 일일 한도 리셋인 00:00 UTC 직후 추천)
-- DB는 WAL 모드 — 파일을 다른 기기로 복사하기 전에
+- ⚠️ **Never refresh the same token from two machines** — refresh token
+  rotation will invalidate one side. Operate from one place only.
+- Suggested cron: daily `sync` → `enrich --limit 30` → `stats`
+  (right after 00:00 UTC, when the FreqBlog daily quota resets)
+- The DB uses WAL mode — before copying it to another machine, run
   `sqlite3 data/mixmaster.db "PRAGMA wal_checkpoint(TRUNCATE)"`
 
-## 구조
+## Layout
 
 ```
 src/mixmaster/
 ├── cli.py            # auth/sync/enrich/classify/import-musicae/sequence/resequence/stats
-├── sync.py           # 수집: 좋아요 곡 + Last.fm 아티스트 태그
-├── enrich.py         # 보강 상태머신 (드립 백필, 쿼터 대응)
-├── enrichment/       # 어댑터: freqblog.py + musicae.py
-├── classify.py       # YAML 규칙 → 장르 버킷/DJ 슬롯
-├── sequence.py       # 빔 서치 시퀀싱 + 리포트 + 발행 + 재배열
-├── musicbrainz.py    # 아티스트 국가
+├── sync.py           # collection: Liked Songs + Last.fm artist tags
+├── enrich.py         # enrichment state machine (drip backfill, quota handling)
+├── enrichment/       # adapters: freqblog.py + musicae.py
+├── classify.py       # YAML rules → genre buckets / DJ slots
+├── sequence.py       # beam-search sequencing + report + publish + reorder
+├── musicbrainz.py    # artist country
 ├── lastfm.py         # artist.getTopTags
-├── db.py             # SQLite (user_version 마이그레이션, WAL)
-└── spotify/          # OAuth PKCE + API 클라이언트 (재시도/쿼터 처리)
+├── db.py             # SQLite (user_version migrations, WAL)
+└── spotify/          # OAuth PKCE + API client (retry/quota handling)
 
-config/sequence.yaml  # 시퀀싱 규칙 — 사용자 편집 대상
-config/classify.yaml  # 분류 규칙 — 사용자 편집 대상
-docs/phase4-design.md # 시퀀싱 설계·리서치 근거·결정 기록
+config/sequence.yaml  # sequencing rules — meant to be edited
+config/classify.yaml  # classification rules — meant to be edited
+docs/phase4-design.md # sequencing design, research, decision log
 ```
 
-## 테스트
+## Tests
 
 ```sh
-uv run pytest   # 145개
+uv run pytest   # 145 tests
 ```
 
-## 라이선스
+## License
 
 [MIT](LICENSE)
