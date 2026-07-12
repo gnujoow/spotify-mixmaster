@@ -1,8 +1,9 @@
-"""Enrichment 어댑터 공통 인터페이스.
+"""Common interface for enrichment adapters.
 
-데이터 소스(FreqBlog, 향후 Musicae 등)를 교체/병행할 수 있도록,
-어댑터는 곡 하나를 받아 EnrichmentOutcome 하나를 돌려주는 것만 책임진다.
-저장·상태 전이·재시도 정책은 enrich.py가 담당한다.
+To allow data sources (FreqBlog, later Musicae, etc.) to be swapped or
+combined, each adapter is only responsible for taking a single track and
+returning a single EnrichmentOutcome. Storage, state transitions, and
+retry policy are handled by enrich.py.
 """
 
 from __future__ import annotations
@@ -25,14 +26,14 @@ class TrackToEnrich:
 @dataclass(frozen=True)
 class EnrichmentOutcome:
     status: Status
-    fields: dict | None = None  # db.enrichment 컬럼명 → 값
-    raw: dict | None = None  # 원본 응답 (raw 컬럼에 JSON으로 보존)
-    detail: str = ""  # rate_limited/not_found 사유 등
-    partial: bool = False  # ok지만 핵심 필드가 비어 재조회가 필요한 응답
+    fields: dict | None = None  # db.enrichment column name → value
+    raw: dict | None = None  # raw response (preserved as JSON in the raw column)
+    detail: str = ""  # reason for rate_limited/not_found, etc.
+    partial: bool = False  # ok but key fields are empty, so it needs to be re-fetched
 
 
 class EnrichmentError(Exception):
-    """재시도로 해결 안 되는 어댑터 오류 (인증 실패, 반복되는 서버 오류 등)."""
+    """An adapter error that retries won't fix (auth failure, repeated server errors, etc.)."""
 
 
 class EnrichmentAdapter(ABC):

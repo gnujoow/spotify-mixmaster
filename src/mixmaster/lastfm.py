@@ -1,9 +1,10 @@
-"""Last.fm 아티스트 태그 클라이언트.
+"""Last.fm artist tag client.
 
-2026-02 이후 Spotify가 Dev Mode 앱에 아티스트 장르를 빈 배열로만 주기
-때문에(실측 602/602), 장르 태그 축은 Last.fm artist.getTopTags로 채운다.
-무료 키, 한도 넉넉(가이드라인 ~5req/s) — 아티스트 ~1,900명 전체를
-한 번의 sync에서 수집 가능하다.
+Since 2026-02, Spotify only returns an empty array for artist genres on
+Dev Mode apps (confirmed 602/602 in practice), so the genre-tag axis is
+filled in via Last.fm's artist.getTopTags instead. Free key, generous
+rate limit (guideline ~5req/s) — all ~1,900 artists can be collected in
+a single sync run.
 """
 
 from __future__ import annotations
@@ -14,9 +15,9 @@ import httpx
 
 API_URL = "https://ws.audioscrobbler.com/2.0/"
 MAX_RETRIES = 3
-MIN_TAG_WEIGHT = 10  # count는 0~100 상대 가중치 — 잡음 태그 컷
+MIN_TAG_WEIGHT = 10  # count is a 0-100 relative weight — cuts out noisy tags
 MAX_TAGS = 6
-REQUEST_DELAY = 0.25  # 초 — 가이드라인(~5req/s) 준수
+REQUEST_DELAY = 0.25  # seconds — stays within the guideline (~5req/s)
 
 
 class LastFmError(Exception):
@@ -33,7 +34,7 @@ class LastFmClient:
         self._http.close()
 
     def artist_top_tags(self, artist_name: str) -> list[str] | None:
-        """아티스트의 상위 태그 (소문자). 아티스트를 못 찾으면 None."""
+        """Top tags for an artist (lowercased). None if the artist isn't found."""
         params = {
             "method": "artist.gettoptags",
             "artist": artist_name,
@@ -45,9 +46,9 @@ class LastFmClient:
         if "error" in data:
             if data["error"] == 6:  # artist not found
                 return None
-            raise LastFmError(f"Last.fm 오류 {data['error']}: {data.get('message')}")
+            raise LastFmError(f"Last.fm error {data['error']}: {data.get('message')}")
         tags = (data.get("toptags") or {}).get("tag") or []
-        if isinstance(tags, dict):  # 태그가 1개면 배열이 아니라 객체로 온다
+        if isinstance(tags, dict):  # a single tag comes back as an object, not an array
             tags = [tags]
         picked = [
             t["name"].strip().lower()
@@ -59,7 +60,7 @@ class LastFmClient:
     def _get(self, params: dict) -> dict:
         last: Exception | None = None
         for attempt in range(MAX_RETRIES):
-            # 가이드라인(~5req/s) 준수 — 호출 간 최소 간격 유지
+            # stay within the guideline (~5req/s) — keep a minimum gap between calls
             wait = self._next_ok - time.monotonic()
             if wait > 0:
                 time.sleep(wait)
@@ -79,5 +80,5 @@ class LastFmClient:
             try:
                 return resp.json()
             except ValueError as e:
-                raise LastFmError(f"Last.fm 응답 파싱 실패: {resp.text[:120]}") from e
-        raise LastFmError(f"Last.fm 네트워크 오류: {last}")
+                raise LastFmError(f"Failed to parse Last.fm response: {resp.text[:120]}") from e
+        raise LastFmError(f"Last.fm network error: {last}")

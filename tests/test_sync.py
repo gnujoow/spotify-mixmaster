@@ -5,7 +5,7 @@ from mixmaster.sync import sync_artist_tags, sync_liked_tracks
 
 
 class FakeClient:
-    """iter_saved_track_pages만 흉내내는 가짜 Spotify 클라이언트."""
+    """Fake Spotify client that only mocks iter_saved_track_pages."""
 
     def __init__(self, items, page_size=2):
         self.items = items
@@ -26,7 +26,7 @@ class FakeClient:
 
 
 class FakeLastFm:
-    """artist_top_tags만 흉내내는 가짜 Last.fm 클라이언트."""
+    """Fake Last.fm client that only mocks artist_top_tags."""
 
     def __init__(self, tags_by_name):
         self.tags_by_name = tags_by_name
@@ -34,7 +34,7 @@ class FakeLastFm:
 
     def artist_top_tags(self, name):
         self.calls.append(name)
-        return self.tags_by_name.get(name)  # 없는 아티스트는 None (not found)
+        return self.tags_by_name.get(name)  # unknown artist returns None (not found)
 
 
 def make_item(track_id, added_at="2026-07-01T00:00:00Z", artists=None, is_local=False):
@@ -74,7 +74,7 @@ def test_incremental_sync_stops_at_known_page(db):
     client = FakeClient(items)
     result = sync_liked_tracks(client, db)
     assert result["added"] == 0
-    assert client.pages_served == 1  # 첫 페이지가 전부 기존 곡이라 즉시 중단
+    assert client.pages_served == 1  # stops immediately since the first page is entirely known tracks
 
 
 def test_interrupted_first_sync_resumes_fully(db):
@@ -84,7 +84,7 @@ def test_interrupted_first_sync_resumes_fully(db):
         pass
 
     class InterruptingClient(FakeClient):
-        """페이지 1 커밋 직후 네트워크가 끊긴 상황."""
+        """Simulates the network dropping right after page 1 is committed."""
 
         def iter_saved_track_pages(self):
             for i, page in enumerate(super().iter_saved_track_pages()):
@@ -94,15 +94,16 @@ def test_interrupted_first_sync_resumes_fully(db):
 
     with pytest.raises(Interrupted):
         sync_liked_tracks(InterruptingClient(items), db)
-    assert db.stats()["liked_tracks"] == 2  # 페이지 1만 커밋됨
+    assert db.stats()["liked_tracks"] == 2  # only page 1 got committed
 
-    # 재실행: 첫 페이지가 전부 아는 곡이어도 조기 중단하지 않고 끝까지 걷는다
+    # rerun: even though the first page is entirely known tracks, it walks
+    # all the way through without early-stopping
     client = FakeClient(items)
     result = sync_liked_tracks(client, db)
     assert result["added"] == 4
     assert client.pages_served == 3
 
-    # 완주한 뒤에야 증분 조기 중단이 켜진다
+    # incremental early-stop only turns on after a full walk completes
     client2 = FakeClient(items)
     sync_liked_tracks(client2, db)
     assert client2.pages_served == 1
@@ -138,7 +139,7 @@ def test_full_sync_skips_unlike_when_library_shifts(db):
     sync_liked_tracks(FakeClient(items), db)
 
     class ShiftingClient(FakeClient):
-        """페이지 사이에 total이 변한 (동기화 도중 좋아요/해제) 시나리오."""
+        """Scenario where total changes between pages (a like/unlike happens mid-sync)."""
 
         def iter_saved_track_pages(self):
             for i, page in enumerate(super().iter_saved_track_pages()):
@@ -147,15 +148,15 @@ def test_full_sync_skips_unlike_when_library_shifts(db):
                 yield page
 
     result = sync_liked_tracks(ShiftingClient(items[:3]), db, full=True)
-    assert result["removed"] == 0  # 오탐 방지를 위해 해제 감지를 건너뜀
+    assert result["removed"] == 0  # skips unlike detection to avoid a false positive
     assert db.stats()["liked_tracks"] == 4
 
 
 def test_all_skipped_page_does_not_early_stop(db):
     sync_liked_tracks(FakeClient([make_item("t1", added_at="2026-06-01T00:00:00Z")]), db)
 
-    # 첫 페이지가 전부 로컬 파일이어도 '아는 곡'의 증거가 아니므로
-    # 그 아래 페이지의 재좋아요를 놓치지 않는다
+    # Even if the first page is entirely local files, that's not evidence of
+    # "known tracks," so a re-like further down the pages isn't missed
     items = [
         make_item("l1", is_local=True),
         make_item("l2", is_local=True),
@@ -168,9 +169,10 @@ def test_all_skipped_page_does_not_early_stop(db):
 
 
 def test_full_sync_refetches_first_page_before_unlike(db):
-    # --full 걷기 도중 재좋아요된 곡이 맨 위로 이동해 걷기에서 빠진 상황
-    # (total은 그대로라 totals guard에 안 걸림). 해제 처리 전 첫 페이지
-    # 재조회에서 잡혀야 한다.
+    # A track re-liked mid --full walk moves to the top and gets missed by
+    # the walk (total stays the same, so it doesn't trip the totals guard).
+    # It should get picked up by the first-page re-fetch before unlike
+    # processing.
     sync_liked_tracks(FakeClient([make_item(t) for t in ("A", "B", "C", "D")]), db)
 
     class RelikedMidFull:
@@ -180,20 +182,20 @@ def test_full_sync_refetches_first_page_before_unlike(db):
         def iter_saved_track_pages(self):
             self.calls += 1
             if self.calls == 1:
-                # 걷기: C가 페이지 경계에서 밀려 안 보인다
+                # walk: C gets pushed across a page boundary and isn't seen
                 yield {"items": [make_item("A"), make_item("B")], "total": 4,
                        "offset": 0, "next": "..."}
                 yield {"items": [make_item("D")], "total": 4,
                        "offset": 2, "next": None}
             else:
-                # 재조회: 재좋아요된 C가 새 added_at으로 맨 위에 있다
+                # re-fetch: re-liked C is at the top with a new added_at
                 yield {"items": [make_item("C", added_at="2026-07-02T00:00:00Z"),
                                  make_item("A")],
                        "total": 4, "offset": 0, "next": "..."}
 
     result = sync_liked_tracks(RelikedMidFull(), db, full=True)
     assert result["removed"] == 0
-    assert result["refreshed"] == 1  # C의 새 added_at 반영
+    assert result["refreshed"] == 1  # reflects C's new added_at
     assert db.stats()["liked_tracks"] == 4
 
 
@@ -212,12 +214,12 @@ def test_tag_sync_fills_missing_and_handles_unknown_artist(db):
     sync_liked_tracks(FakeClient(items), db)
 
     lastfm = FakeLastFm({"Artist One": ["deep house", "k-indie"]})
-    result = sync_artist_tags(lastfm, db)  # Unknown Guy는 None → 빈 배열로 기록
+    result = sync_artist_tags(lastfm, db)  # Unknown Guy returns None -> recorded as an empty array
     assert result["tagged"] == 1
     assert result["empty"] == 1
     assert db.artists_missing_tags() == []
 
-    # 재실행 시 아무것도 조회하지 않는다
+    # rerunning doesn't look anything up
     result2 = sync_artist_tags(lastfm, db)
     assert result2["missing"] == 0
     assert lastfm.calls == ["Artist One", "Unknown Guy"]
@@ -238,5 +240,5 @@ def test_tag_sync_commits_progress_when_client_raises(db):
 
     with pytest.raises(RuntimeError):
         sync_artist_tags(ExplodingLastFm({"First": ["disco"]}), db)
-    # 예외 전에 처리한 아티스트는 커밋돼 있어야 한다
+    # the artist processed before the exception should have been committed
     assert [a for a, _ in db.artists_missing_tags()] == ["a2"]

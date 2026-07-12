@@ -12,26 +12,26 @@ def clean_env(monkeypatch):
 
 
 def test_explicit_missing_path_raises(tmp_path):
-    with pytest.raises(ConfigError, match="설정 파일이 없습니다"):
+    with pytest.raises(ConfigError, match="does not exist"):
         load_config(tmp_path / "nope.toml")
 
 
 def test_env_missing_path_raises(tmp_path, monkeypatch):
     monkeypatch.setenv("MIXMASTER_CONFIG", str(tmp_path / "typo.toml"))
     monkeypatch.setenv("SPOTIFY_CLIENT_ID", "cid")
-    with pytest.raises(ConfigError, match="설정 파일이 없습니다"):
+    with pytest.raises(ConfigError, match="does not exist"):
         load_config()
 
 
 def test_malformed_toml_raises_config_error(tmp_path):
     p = tmp_path / "config.toml"
-    p.write_text("[spotify")  # 닫히지 않은 테이블
-    with pytest.raises(ConfigError, match="읽을 수 없습니다"):
+    p.write_text("[spotify")  # unclosed table
+    with pytest.raises(ConfigError, match="Could not read"):
         load_config(p)
 
 
 def test_default_config_missing_is_optional(tmp_path, monkeypatch):
-    monkeypatch.chdir(tmp_path)  # ./config.toml 없음
+    monkeypatch.chdir(tmp_path)  # no ./config.toml
     monkeypatch.setenv("SPOTIFY_CLIENT_ID", "cid")
     cfg = load_config()
     assert cfg.client_id == "cid"

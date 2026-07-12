@@ -1,14 +1,15 @@
-"""Phase 2: pending 곡을 어댑터로 보강해 SQLite에 저장.
+"""Phase 2: enrich pending tracks via an adapter and store the results in SQLite.
 
-상태 전이:
-- ok         → enrichment 저장, status='enriched', attempts 리셋
-- queued     → attempts+1 (온디맨드 분석 대기 — 다음 실행에서 재조회),
-               MAX_ATTEMPTS 초과 시 'failed'
-- not_found  → 즉시 'failed' (같은 질의로는 영영 안 풀림)
-- rate_limited → 이번 실행 종료 (진행분은 커밋됨, 다음 실행에서 이어짐)
+State transitions:
+- ok         → store enrichment, status='enriched', reset attempts
+- queued     → attempts+1 (waiting on on-demand analysis — re-checked on the
+               next run), marked 'failed' once MAX_ATTEMPTS is exceeded
+- not_found  → immediately 'failed' (the same query will never resolve)
+- rate_limited → end this run (progress so far is committed, resumes on the
+               next run)
 
-무료 드립 모드: 매일 실행하면 온디맨드 분석 한도(~50곡/일)만큼씩
-롱테일이 채워진다.
+Free drip mode: running this daily fills in the long tail at the pace of the
+on-demand analysis quota (~50 tracks/day).
 """
 
 from __future__ import annotations
@@ -34,8 +35,8 @@ def enrich_pending(
     try:
         for i, row in enumerate(pending, 1):
             if not row["artist"]:
-                # 아티스트 정보가 없으면 조회 질의를 만들 수 없다 —
-                # pending에 영영 남지 않게 실패로 확정한다.
+                # Without artist info we can't build a lookup query — mark it
+                # failed so it doesn't linger in pending forever.
                 db.mark_enrichment_failed(row["spotify_id"])
                 counts["failed"] += 1
                 continue
@@ -56,8 +57,9 @@ def enrich_pending(
                     finalize=not outcome.partial,
                 )
                 if outcome.partial:
-                    # 데이터는 저장됐고, backfill 완료 후 재조회로 채운다.
-                    # 한도까지 안 채워지면 부분 데이터를 그대로 확정.
+                    # Data is stored; a later re-check (once backfill
+                    # completes) will fill it in. If it's still incomplete by
+                    # the attempt limit, we finalize the partial data as-is.
                     db.bump_enrich_attempt(
                         track.spotify_id, MAX_ATTEMPTS, terminal_status="enriched"
                     )
@@ -73,15 +75,15 @@ def enrich_pending(
             elif outcome.status == "rate_limited":
                 rate_limited = True
                 print(
-                    f"  rate limit — 보강을 {i - 1}/{len(pending)}에서 중단합니다. "
-                    f"다음 실행에서 이어집니다. ({outcome.detail[:100]})"
+                    f"  rate limit — stopping enrichment at {i - 1}/{len(pending)}. "
+                    f"Will resume on the next run. ({outcome.detail[:100]})"
                 )
                 break
             if i % COMMIT_EVERY == 0:
                 db.commit()
-                print(f"  보강 진행: {i}/{len(pending)}")
+                print(f"  enrichment progress: {i}/{len(pending)}")
     finally:
-        # 요청 하나하나가 월 쿼터를 소비하므로, 예외나 Ctrl-C로 끊겨도
-        # 이미 받은 결과는 반드시 커밋한다.
+        # Every request consumes part of the monthly quota, so always commit
+        # whatever results we already have, even on an exception or Ctrl-C.
         db.commit()
     return {"pending": len(pending), "rate_limited": rate_limited, **counts}

@@ -43,7 +43,7 @@ def test_get_retries_transient_connect_error():
 
 
 def test_post_retries_connect_error():
-    # 연결 실패는 요청이 서버에 도달하지 않은 것이므로 POST도 재시도한다
+    # A connection failure means the request never reached the server, so POST retries too
     calls = {"n": 0}
 
     def handler(request):
@@ -120,8 +120,9 @@ def test_429_waits_and_retries(monkeypatch):
 
 
 def test_retry_after_http_date_far_future_fails_fast():
-    # RFC 9110의 HTTP-date 형식도 파싱되며, 대기가 상한을 넘으면 잠들지 않고
-    # 즉시 실패한다 (sync는 재개 가능하므로 나중에 다시 실행하면 됨)
+    # RFC 9110 HTTP-date format is also parsed, and when the wait exceeds
+    # the cap we fail immediately instead of sleeping (sync is resumable,
+    # so just re-run it later)
     calls = {"n": 0}
 
     def handler(request):
@@ -164,7 +165,7 @@ def test_no_backoff_sleep_after_final_attempt(monkeypatch):
 
     with pytest.raises(SpotifyAPIError):
         make_client(handler)._request("GET", "/me")
-    assert len(waits) == client_mod.MAX_RETRIES - 1  # 마지막 시도 뒤에는 안 잔다
+    assert len(waits) == client_mod.MAX_RETRIES - 1  # no sleep after the final attempt
 
 
 def test_401_invalidates_token_and_retries_once():
@@ -208,7 +209,7 @@ def test_pagination_iterates_until_next_is_none():
 
 
 def test_replace_playlist_items_put_then_post_batches():
-    # PUT은 100곡까지 — 첫 100곡은 PUT(교체), 나머지는 POST로 이어붙인다
+    # PUT accepts up to 100 tracks — the first 100 go via PUT (replace), the rest via POST
     import json as json_mod
 
     calls = []

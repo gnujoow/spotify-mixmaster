@@ -1,9 +1,10 @@
-"""Phase 4: 시퀀싱 엔진 — 빔 서치로 DJ 셋 트랙리스트 생성.
+"""Phase 4: sequencing engine — beam search assembles a DJ set tracklist.
 
-규칙은 config/sequence.yaml (사용자 편집 대상). 설계 근거는
-docs/phase4-design.md. 곡=노드, 전이 비용(키/BPM/에너지/blend/버킷) +
-위치 비용(에너지 곡선 목표 편차)을 합산하며 위치별 빔 서치로 탐색한다.
-결정론이 필요하면 --seed로 지터를 고정한다.
+Rules live in config/sequence.yaml (meant to be edited by the user). Design
+rationale is in docs/phase4-design.md. Each track is a node; we sum a
+transition cost (key/BPM/energy/blend/bucket) and a position cost (deviation
+from the target energy curve), and search per-position with beam search.
+Pin --seed to make the jitter deterministic.
 """
 
 from __future__ import annotations
@@ -31,18 +32,18 @@ def load_rules(path: Path) -> dict:
     required = ("set", "curves", "pool", "transitions", "constraints",
                 "bucket_affinity", "weights", "search")
     if not isinstance(rules, dict) or any(k not in rules for k in required):
-        raise SequenceError(f"규칙 파일에 {'/'.join(required)}가 필요합니다: {path}")
+        raise SequenceError(f"Rules file is missing one of {'/'.join(required)}: {path}")
     return rules
 
 
-# ---- 풀 구성 ----
+# ---- Pool construction ----
 
 @dataclass
 class SeqTrack:
     id: str
     name: str
     artist: str
-    buckets: list[str]  # 복수 허용 (첫 항목 = 대표), 상위+하위 장르 공존
+    buckets: list[str]  # a track can have several (first = primary); parent+child genres coexist
     slots: list[str]
     bpm: float
     camelot: str
@@ -51,8 +52,8 @@ class SeqTrack:
     key_confidence: float | None
     vocal_risk: float | None
     blendability: float | None
-    genres: frozenset[str]  # 곡 단위 세부 장르 (Musicae, 폴백 FreqBlog 단일)
-    year: int | None = None  # 출시연도 — 두 소스 중 이른 값, 컴필은 불신
+    genres: frozenset[str]  # per-track fine-grained genres (Musicae, falls back to a single FreqBlog genre)
+    year: int | None = None  # release year — earlier of the two sources; compilation years aren't trusted
 
     @property
     def cam_num(self) -> int:
@@ -70,9 +71,11 @@ def _parse_year(date_str) -> int | None:
 
 
 def _release_year(freqblog_raw: dict | None, musicae_raw: dict | None) -> int | None:
-    """출시연도 — 두 소스 중 이른 값. Musicae의 앨범 연도는 컴필레이션이면
-    재발매 연도라 불신한다 (틀린 연도로 벌주느니 중립이 낫다 — 리서치 결론).
-    FreqBlog(iTunes 계열) 연도가 있으면 그쪽이 원발매에 가깝다."""
+    """Release year — the earlier of the two sources. Musicae's album year is
+    distrusted when it's a compilation (a reissue year), since being neutral
+    beats penalizing a track with the wrong year (research conclusion).
+    FreqBlog's (iTunes-derived) year, when present, tends to be closer to the
+    original release."""
     fb_year = _parse_year((freqblog_raw or {}).get("release_date"))
     album = (musicae_raw or {}).get("album") or {}
     mu_year = _parse_year(album.get("album_release_date"))
@@ -83,7 +86,7 @@ def _release_year(freqblog_raw: dict | None, musicae_raw: dict | None) -> int | 
 
 
 def _bpm_in_profile(bpm: float, ranges: list[list[float]]) -> bool:
-    """장르 프로파일 BPM 판정 — half/double(87≈174)도 인정."""
+    """Genre-profile BPM check — also accepts half/double-time matches (87≈174)."""
     return any(
         lo <= v < hi for lo, hi in ranges for v in (bpm, bpm * 2, bpm / 2)
     )
@@ -97,13 +100,16 @@ def build_pool(
     buckets: list[str] | None = None,
     countries: list[str] | None = None,
 ) -> list[SeqTrack]:
-    """DB 행 → 필터링된 시퀀싱 풀. slots/buckets가 None이면 YAML 값 사용.
+    """DB rows → filtered sequencing pool. If slots/buckets are None, the
+    YAML defaults are used.
 
-    버킷 스펙은 'k+rnb'처럼 +로 교집합(모두 보유)을 요구할 수 있고,
-    스펙 여러 개는 OR. 버킷을 지정하면 genre_profiles의 해당 버킷 BPM
-    범위도 적용 — 단, 프로파일 없는 버킷으로 매치된 곡은 안 자른다.
-    countries는 ISRC 앞 2글자(등록 국가, 예: KR) 필터 — 대략적이지만
-    태그에 안 잡히는 자국 곡을 걷어내는 데 유용하다."""
+    A bucket spec can require an intersection with '+' (e.g. 'k+rnb' means
+    both), and multiple specs are OR'd together. When a bucket is given, the
+    matching genre_profiles BPM range is also applied — but a track matched
+    via a bucket with no profile is never filtered out on that basis.
+    countries filters on the first two letters of the ISRC (registration
+    country, e.g. KR) — approximate, but useful for catching domestic tracks
+    that don't show up in tags."""
     slots = slots if slots is not None else rules["pool"].get("slots") or []
     buckets = buckets if buckets is not None else rules["pool"].get("buckets") or []
     require_axes = rules["pool"].get("require_mixing_axes", True)
@@ -120,13 +126,16 @@ def build_pool(
         if slots and not set(slots) & set(track_slots):
             continue
         raw_bucket = r["genre_bucket"]
-        # 복수 버킷은 JSON 배열, 재분류 전 옛 데이터는 평문 문자열
+        # Multiple buckets are stored as a JSON array; pre-reclassification
+        # rows are still a plain string
         track_buckets = (json.loads(raw_bucket)
                          if raw_bucket.startswith("[") else [raw_bucket])
         if countries:
-            # 아티스트 국가(MusicBrainz) 우선 — ISRC 등록 국가는 배급
-            # 경로를 따라가서(한국 인디가 QZ/US로 등록) 부정확하다.
-            # 아티스트 국가를 모르면(미수집/불명) ISRC 폴백.
+            # Prefer the artist's country (MusicBrainz) — the ISRC
+            # registration country follows the distribution path (e.g.
+            # Korean indie releases registered under QZ/US), so it's
+            # inaccurate. Fall back to ISRC when the artist's country is
+            # unknown/uncollected.
             ac = r.get("artist_country")
             if ac:
                 if ac.upper() not in countries:
@@ -138,9 +147,10 @@ def build_pool(
             matched = [s for s in bucket_specs if s <= tb]
             if not matched:
                 continue
-            # BPM 프로파일은 곡이 매치된 요청 버킷 기준 — 프로파일 없는
-            # 버킷(rnb 등)으로 들어온 곡은 다른 버킷(hiphop 70~110)의
-            # 범위에 잘리면 안 된다
+            # BPM profiles are applied against the requested bucket(s) the
+            # track actually matched — a track that came in via a bucket
+            # with no profile (e.g. rnb) must not get clipped by some other
+            # bucket's range (e.g. hiphop's 70-110)
             matched_req = set().union(*matched)
             ranges = [profiles[b] for b in matched_req if b in profiles]
             if ranges and len(ranges) == len(matched_req) \
@@ -173,7 +183,7 @@ def build_pool(
 # ---- Camelot ----
 
 def camelot_move(a: SeqTrack, b: SeqTrack) -> tuple[int, bool]:
-    """(시계방향 정규화 거리 -5..6, 레터 전환 여부)."""
+    """(clockwise-normalized distance -5..6, whether the letter flips)."""
     d = (b.cam_num - a.cam_num) % 12
     if d > 6:
         d -= 12
@@ -181,10 +191,12 @@ def camelot_move(a: SeqTrack, b: SeqTrack) -> tuple[int, bool]:
 
 
 def move_name(a_letter: str, d: int, flip: bool) -> str | None:
-    """이동 이름 — YAML scores의 키. 이름 없는 이동은 None (점수 0).
+    """Move name — a key into the YAML `scores` table. An unnamed move
+    returns None (scores 0).
 
-    대각선은 방향성이 있다 (B→A는 +1, A→B는 -1만 호환).
-    병행 장/단조도 방향성 (A→B +3, B→A -3). +7 부스트는 정규화하면 -5."""
+    Diagonal moves are directional (B→A only at +1, A→B only at -1).
+    So is parallel major/minor (A→B is +3, B→A is -3). A +7 boost
+    normalizes to -5."""
     if not flip:
         return {0: "same", 1: "up1", -1: "down1", 2: "boost2",
                 -2: "drop2", -5: "boost7", 4: "mediant"}.get(d)
@@ -208,16 +220,18 @@ def is_boost(a: SeqTrack, b: SeqTrack) -> bool:
     return not flip and d in (2, -5)  # +2, +7
 
 
-# ---- 비용 ----
+# ---- Cost ----
 
 def bpm_delta_pct(a: SeqTrack, b: SeqTrack, allow_half_double: bool) -> float:
-    """전이에 필요한 최소 템포 조정률(%). half/double 매칭 포함."""
+    """Minimum tempo adjustment (%) needed for the transition, including
+    half/double-time matches."""
     mults = (1.0, 0.5, 2.0) if allow_half_double else (1.0,)
     return min(abs(b.bpm * m - a.bpm) / a.bpm * 100 for m in mults)
 
 
 def transition_cost(a: SeqTrack, b: SeqTrack, rules: dict) -> float | None:
-    """인접 곡 전이 비용. None이면 금지된 전이."""
+    """Cost of transitioning between two adjacent tracks. None means the
+    transition is forbidden."""
     cam_cfg = rules["transitions"]["camelot"]
     bpm_cfg = rules["transitions"]["bpm"]
     w = rules["weights"]
@@ -233,7 +247,7 @@ def transition_cost(a: SeqTrack, b: SeqTrack, rules: dict) -> float | None:
                b.key_confidence if b.key_confidence is not None else 1.0)
     low_conf = conf < cam_cfg["confidence_floor"]
     if score < cam_cfg["min_score"] and not low_conf:
-        return None  # 하드 컷 — 단 키를 신뢰 못 하면 금지 대신 중립 판정
+        return None  # hard cutoff — but if the key isn't trustworthy, treat it as neutral instead of forbidding it
     key_c = min(1.0 - score, 0.5) if low_conf else 1.0 - score
 
     energy_c = abs(b.energy - a.energy)
@@ -248,7 +262,7 @@ def transition_cost(a: SeqTrack, b: SeqTrack, rules: dict) -> float | None:
 
     aff = rules["bucket_affinity"]
     a_set, b_set = set(a.buckets), set(b.buckets)
-    if a_set & b_set:  # 상위 버킷 공유(둘 다 house 등)면 무비용
+    if a_set & b_set:  # sharing a parent bucket (both house, etc.) is free
         bucket_pen = 0.0
     elif any(y in aff["groups"].get(x, ()) for x in a_set for y in b_set) \
             or any(x in aff["groups"].get(y, ()) for x in a_set for y in b_set):
@@ -263,9 +277,10 @@ def transition_cost(a: SeqTrack, b: SeqTrack, rules: dict) -> float | None:
 
 
 def era_cost(a: SeqTrack, b: SeqTrack, era_cfg: dict) -> float:
-    """출시연도 거리 0~1 — window 이내 무비용, cap에서 최대 (그 너머 동일).
-    연도를 모르면 중립 0.5. 근거: rekordbox Era 매칭, MIR ±3년 관례,
-    라우드니스 전쟁(시대별 마스터링 격차) — docs/phase4-design.md."""
+    """Release-year distance, 0-1 — free within the window, maxes out at
+    cap (flat beyond it). Neutral 0.5 when the year is unknown. Rationale:
+    rekordbox Era matching, the common MIR ±3-year convention, and the
+    loudness-war mastering gap across eras — see docs/phase4-design.md."""
     if a.year is None or b.year is None:
         return 0.5
     d = abs(a.year - b.year)
@@ -277,10 +292,11 @@ def era_cost(a: SeqTrack, b: SeqTrack, era_cfg: dict) -> float:
 
 
 def genre_distance(a: SeqTrack, b: SeqTrack) -> float:
-    """곡 단위 장르 거리 0~1 — overlap coefficient(|교집합|/작은쪽 크기)의
-    보수. 태그가 많은 곡이 불리해지는 Jaccard 대신, '세부 장르 하나라도
-    공유하면 결이 통한다'는 DJ 직관에 맞는 계수를 쓴다. 한쪽이라도
-    장르가 없으면 중립 0.5."""
+    """Per-track genre distance, 0-1 — the complement of the overlap
+    coefficient (|intersection| / smaller set's size). Unlike Jaccard, which
+    penalizes tracks with many tags, this matches the DJ intuition that
+    sharing even one fine-grained genre means the tracks fit together.
+    Neutral 0.5 if either track has no genres."""
     if not a.genres or not b.genres:
         return 0.5
     shared = len(a.genres & b.genres)
@@ -288,7 +304,7 @@ def genre_distance(a: SeqTrack, b: SeqTrack) -> float:
 
 
 def curve_target(points: list[list[float]], x: float) -> float:
-    """[위치 비율, 목표 에너지] 좌표의 선형 보간."""
+    """Linear interpolation over [position ratio, target energy] control points."""
     if x <= points[0][0]:
         return points[0][1]
     for (x0, y0), (x1, y1) in zip(points, points[1:]):
@@ -302,16 +318,16 @@ def position_cost(t: SeqTrack, pos: int, n: int, points: list, w: dict) -> float
     return w["curve"] * abs(t.energy - curve_target(points, x))
 
 
-# ---- 빔 서치 ----
+# ---- Beam search ----
 
 @dataclass
 class _Beam:
     seq: list[int]
     cost: float
-    artist_last: dict[str, int]   # 아티스트 → 마지막 등장 위치
-    artist_run: int               # 마지막 아티스트 연속 길이
+    artist_last: dict[str, int]   # artist → position of last appearance
+    artist_run: int               # length of the current same-artist run
     boosts: int
-    req_left: frozenset[int] = frozenset()  # 아직 안 놓은 초안(필수) 곡 인덱스
+    req_left: frozenset[int] = frozenset()  # indices of draft (required) tracks not yet placed
 
 
 def sequence_tracks(
@@ -324,13 +340,16 @@ def sequence_tracks(
     require_ids: set[str] | None = None,
     rng: random.Random | None = None,
 ) -> list[SeqTrack]:
-    """풀에서 n곡을 골라 배열. 확장 불가능해지면 그때까지의 최선을 반환.
+    """Pick and order n tracks from the pool. If the beam can no longer be
+    extended, returns the best sequence found so far.
 
-    require_ids(초안 곡)가 주어지면 그 곡들은 반드시 셋에 포함된다 —
-    에너지 곡선에 맞는 위치로 mixmaster가 분산 배치하고(랜드마크), 필수
-    곡은 품질 바닥선·아티스트·부스트 제약을 면제받아(사용자가 명시
-    선택) 항상 놓일 수 있다. 남은 자리 수가 미배치 필수 곡 수까지
-    줄어들면 그 자리는 필수 곡만으로 채워 포함을 보장한다."""
+    When require_ids (draft tracks) is given, those tracks are guaranteed to
+    end up in the set — mixmaster distributes them as landmarks at positions
+    that fit the energy curve, and exempts them from the quality floor,
+    artist, and boost constraints (since the user explicitly chose them, they
+    should always be placeable). Once the number of remaining slots drops to
+    the number of unplaced required tracks, those slots are filled with
+    required tracks only, to guarantee they all make it in."""
     rng = rng or random.Random()
     w = rules["weights"]
     cons = rules["constraints"]
@@ -338,8 +357,8 @@ def sequence_tracks(
     width, expand = search["beam_width"], search["expand_per_beam"]
     jitter = search.get("jitter", 0.0)
     draft = rules.get("seed_draft") or {}
-    req_bonus = draft.get("bonus", 0.5)          # 필수 곡 선호 가중(비용 감산)
-    req_bad_penalty = draft.get("bad_transition_penalty", 5.0)  # 금지 전이라도 배치
+    req_bonus = draft.get("bonus", 0.5)          # preference weight for required tracks (cost discount)
+    req_bad_penalty = draft.get("bad_transition_penalty", 5.0)  # required tracks get placed even via a forbidden transition
 
     required_idx = frozenset(
         i for i, t in enumerate(pool) if require_ids and t.id in require_ids
@@ -352,12 +371,13 @@ def sequence_tracks(
         starts = [i for i, t in enumerate(pool) if t.id == seed_track_id]
         if not starts:
             raise SequenceError(
-                "시드 곡이 풀에 없습니다 — 믹싱 데이터가 없거나 슬롯/버킷 "
-                "필터에 걸렸습니다."
+                "The seed track isn't in the pool — it may lack mixing data "
+                "or be excluded by the slot/bucket filters."
             )
     else:
-        # 시작 후보는 상위 3W에서 W개 무작위 샘플 — 지터만으로는 빔이
-        # 같은 최적해로 수렴해 실행 간 다양성이 안 생긴다 (Q12 결정)
+        # Starting candidates are a random sample of W from the top 3W —
+        # jitter alone isn't enough, since the beam converges to the same
+        # optimum every time and runs stop varying (decision Q12)
         ranked = sorted(
             range(len(pool)),
             key=lambda i: position_cost(pool[i], 0, n, curve_points, w),
@@ -375,7 +395,8 @@ def sequence_tracks(
         for b in beams:
             last = pool[b.seq[-1]]
             used = set(b.seq)
-            # 남은 자리 == 미배치 필수 곡 수면 이 자리는 필수 곡만 (포함 보장)
+            # remaining slots == unplaced required tracks → this slot must
+            # go to a required track (guarantees they all get included)
             force_req = bool(b.req_left) and (n - pos) <= len(b.req_left)
             key_run = 1
             for idx in reversed(b.seq[:-1]):
@@ -390,8 +411,10 @@ def sequence_tracks(
                 is_req = j in required_idx
                 if force_req and not is_req:
                     continue
-                # 필수 곡은 소프트 제약(아티스트/부스트/바닥선)을 면제 —
-                # 사용자가 고른 곡이므로 거친 전이는 리포트로 경고만 한다
+                # Required tracks are exempt from the soft constraints
+                # (artist/boost/floor) — the user chose them explicitly, so
+                # a rough transition just gets a warning in the report
+                # instead of being blocked
                 if not is_req:
                     if t.artist == last.artist:
                         if b.artist_run >= cons["max_artist_run"]:
@@ -407,10 +430,10 @@ def sequence_tracks(
                 if tc is None:
                     if not is_req:
                         continue
-                    tc = req_bad_penalty  # 금지 전이라도 필수 곡은 배치
-                # 품질 바닥선: 이 비용을 넘는 전이로 억지로 채우느니
-                # 미완성으로 끝낸다 (사용자 결정 — dnb 풀 소진 사례).
-                # 필수 곡은 면제.
+                    tc = req_bad_penalty  # required tracks get placed even via a forbidden transition
+                # Quality floor: better to end the set unfinished than force
+                # in a transition worse than this (user decision — the dnb
+                # pool-exhaustion case). Required tracks are exempt.
                 floor = cons.get("max_transition_cost")
                 if floor and tc > floor and not is_req:
                     continue
@@ -433,19 +456,20 @@ def sequence_tracks(
                     b.req_left - {j},
                 ))
         if not candidates:
-            break  # 더 못 뻗음 — 지금까지의 최선으로
+            break  # can't extend any further — return the best found so far
         candidates.sort(key=lambda b: b.cost)
         beams = candidates[:width]
 
-    # 필수 곡을 다 넣은 빔 우선 → 길이 → 비용
+    # prefer beams that placed every required track → then length → then cost
     best = min(beams, key=lambda b: (len(b.req_left), -len(b.seq), b.cost))
     return [pool[i] for i in best.seq]
 
 
-# ---- 리포트 / 구조화 출력 ----
+# ---- Report / structured output ----
 
 def transitions_data(seq: list[SeqTrack], rules: dict) -> list[dict]:
-    """인접 전이 정보 — 사람용 리포트와 --json(Hermes 크리틱용) 공용."""
+    """Per-transition data, shared by the human-readable report and the
+    --json output (for Hermes's critique loop)."""
     bpm_cfg = rules["transitions"]["bpm"]
     cam_cfg = rules["transitions"]["camelot"]
     out = []
@@ -465,7 +489,7 @@ def transitions_data(seq: list[SeqTrack], rules: dict) -> list[dict]:
 
 
 def set_payload(result: dict, rules: dict) -> dict:
-    """--json 출력용 페이로드 — Hermes가 셋을 평가·선택하는 데 필요한 전부."""
+    """Payload for --json output — everything Hermes needs to evaluate and pick a set."""
     seq = result["tracks"]
     require_ids = result.get("require_ids") or set()
     trans = transitions_data(seq, rules)
@@ -507,11 +531,11 @@ def render_report(
         move = ""
         if pos > 1:
             x = trans[pos - 2]
-            warn = {"boost": " ⚠부스트", "bpm": " ⚠BPM"}.get(x["warn"], "")
+            warn = {"boost": " ⚠boost", "bpm": " ⚠BPM"}.get(x["warn"], "")
             move = (f"{x['camelot']} {x['move']}({x['key_score']:.2f}) "
                     f"Δbpm {x['bpm_pct']:.1f}%{warn}")
         genres = ",".join(sorted(t.genres)[:2]) or t.buckets[0]
-        mark = "★" if t.id in require_ids else " "  # ★ = 초안(필수) 곡
+        mark = "★" if t.id in require_ids else " "  # ★ = draft (required) track
         lines.append(
             f"{mark}{pos:>2}. [{t.camelot:>3} {t.bpm:5.1f} E{t.energy:.2f} "
             f"{t.year or '----'}] "
@@ -520,23 +544,23 @@ def render_report(
     total_ms = sum(t.duration_ms for t in seq)
     boosts = sum(1 for x in trans if x["boost"])
     avg_pct = sum(x["bpm_pct"] for x in trans) / len(trans) if trans else 0.0
-    tail = (f" · 초안 {sum(1 for t in seq if t.id in require_ids)}곡 ★"
+    tail = (f" · {sum(1 for t in seq if t.id in require_ids)} draft tracks ★"
             if require_ids else "")
     lines.append(
-        f"\n{len(seq)}곡 · {total_ms // 60000}분 · 부스트 {boosts}회 · "
-        f"평균 Δbpm {avg_pct:.1f}%{tail}"
+        f"\n{len(seq)} tracks · {total_ms // 60000}min · {boosts} boosts · "
+        f"avg Δbpm {avg_pct:.1f}%{tail}"
     )
     return "\n".join(lines)
 
 
-# ---- 기존 플레이리스트 재배열 ----
+# ---- Reordering an existing playlist ----
 
 _PLAYLIST_REF_RE = re.compile(r"playlist[/:]([A-Za-z0-9]+)")
 
 
 def parse_playlist_ref(ref: str) -> str:
-    """URL(open.spotify.com/playlist/..), URI(spotify:playlist:..), 순수 ID
-    모두 허용."""
+    """Accepts a URL (open.spotify.com/playlist/..), a URI
+    (spotify:playlist:..), or a bare ID."""
     m = _PLAYLIST_REF_RE.search(ref)
     return m.group(1) if m else ref
 
@@ -549,28 +573,30 @@ def make_reorder(
     curve: str | None = None,
     seed: int | None = None,
 ) -> dict:
-    """플레이리스트 곡들(부분집합 선택 없음)을 시퀀싱 규칙으로 재배열.
+    """Reorder a playlist's tracks (no subset selection) using the sequencing
+    rules.
 
-    ordered_ids는 입력 곡 전체를 보존한다 — 배열된 곡 + (제약 때문에 못
-    이어붙인 곡) + (믹싱 데이터가 없어 배열 불가한 곡) 순. --apply가
-    파괴적이므로 곡을 잃지 않는 것이 불변 조건."""
+    ordered_ids preserves every input track — sequenced tracks, then tracks
+    that couldn't be placed due to constraints, then tracks with no mixing
+    data, in that order. Since --apply is destructive, never losing a track
+    is the invariant."""
     rules = load_rules(rules_path)
     curve_name = curve or rules["set"]["curve"]
     if curve_name not in rules["curves"]:
         raise SequenceError(
-            f"곡선 '{curve_name}'이 curves에 없습니다 "
-            f"(가능: {', '.join(rules['curves'])})"
+            f"Curve '{curve_name}' isn't in curves "
+            f"(available: {', '.join(rules['curves'])})"
         )
     points = rules["curves"][curve_name]
 
-    playlist_ids = list(dict.fromkeys(playlist_ids))  # 중복 제거 (순서 유지)
+    playlist_ids = list(dict.fromkeys(playlist_ids))  # dedupe, preserving order
     by_id = {r["spotify_id"]: r for r in rows}
     known_rows = [by_id[i] for i in playlist_ids if i in by_id]
-    # 플레이리스트 멤버십이 곧 선택이므로 슬롯/버킷 필터는 무시
+    # Playlist membership already is the selection, so slot/bucket filters don't apply
     pool = build_pool(known_rows, rules, slots=[], buckets=[])
     if len(pool) < 2:
         raise SequenceError(
-            f"믹싱 데이터가 있는 곡이 {len(pool)}곡뿐입니다 — 재배열 불가."
+            f"Only {len(pool)} tracks have mixing data — can't reorder."
         )
     seq = sequence_tracks(pool, len(pool), rules, points,
                           rng=random.Random(seed))
@@ -589,33 +615,34 @@ def make_reorder(
     }
 
 
-# ---- 발행 (Phase 5) ----
+# ---- Publishing (Phase 5) ----
 
 def describe_set(result: dict, *, slots, buckets, seed) -> str:
-    """플레이리스트 설명란 — 생성 조건 자동 기록 (Spotify 최대 300자)."""
+    """Playlist description — auto-records the generation conditions (Spotify caps this at 300 chars)."""
     seq = result["tracks"]
     total_min = sum(t.duration_ms for t in seq) // 60_000
     requested = result.get("requested")
     incomplete = requested is not None and len(seq) < requested
     require_ids = result.get("require_ids") or set()
     parts = [
-        f"mixmaster 생성 · 곡선 {result['curve']} · {len(seq)}곡 {total_min}분",
-        f"⚠미완성 {len(seq)}/{requested}곡 — 품질 기준 미달로 조기 종료"
+        f"mixmaster · curve {result['curve']} · {len(seq)} tracks {total_min}min",
+        f"⚠incomplete {len(seq)}/{requested} tracks — stopped early, below the quality floor"
         if incomplete else None,
-        f"초안 {len(require_ids)}곡 포함" if require_ids else None,
-        f"슬롯 {','.join(slots)}" if slots else None,
-        f"버킷 {','.join(buckets)}" if buckets else None,
+        f"{len(require_ids)} draft tracks included" if require_ids else None,
+        f"slots {','.join(slots)}" if slots else None,
+        f"buckets {','.join(buckets)}" if buckets else None,
         f"seed {seed}" if seed is not None else None,
     ]
     return " · ".join(p for p in parts if p)[:300]
 
 
 def publish_set(client, tracks: list[SeqTrack], name: str, description: str) -> dict:
-    """시퀀싱 결과를 플레이리스트로 생성. 반환: 생성된 플레이리스트.
+    """Publish the sequencing result as a playlist. Returns the created playlist.
 
-    비공개가 원칙 — 생성 시 public=False로 보내도 공개로 만들어지는
-    Spotify 동작이 보고돼서(사용자 실측), 생성 직후 상세 변경으로
-    비공개를 한 번 더 강제한다."""
+    Private by default — since sending public=False at creation time has
+    been observed (user testing) to still create a public playlist on
+    Spotify's side, we force it private again with a details update right
+    after creation."""
     playlist = client.create_playlist(name, description=description)
     client.change_playlist_details(playlist["id"], public=False)
     client.add_playlist_items(
@@ -624,7 +651,7 @@ def publish_set(client, tracks: list[SeqTrack], name: str, description: str) -> 
     return playlist
 
 
-# ---- 진입점 ----
+# ---- Entry point ----
 
 def make_set(
     db: Database,
@@ -640,16 +667,17 @@ def make_set(
     seed: int | None = None,
     require_ids: set[str] | None = None,
 ) -> dict:
-    """CLI 진입점: 풀 구성 → 곡 수 결정 → 탐색 → 리포트.
+    """CLI entry point: build the pool → decide the track count → search → report.
 
-    require_ids(초안 곡)는 반드시 셋에 포함되며 슬롯/버킷/국가 필터를
-    면제받는다 — 필터에 걸려 빠졌으면 풀에 다시 넣는다."""
+    require_ids (draft tracks) are guaranteed to be in the set and are
+    exempt from the slot/bucket/country filters — if a filter dropped one,
+    it gets added back into the pool."""
     rules = load_rules(rules_path)
     curve_name = curve or rules["set"]["curve"]
     if curve_name not in rules["curves"]:
         raise SequenceError(
-            f"곡선 '{curve_name}'이 curves에 없습니다 "
-            f"(가능: {', '.join(rules['curves'])})"
+            f"Curve '{curve_name}' isn't in curves "
+            f"(available: {', '.join(rules['curves'])})"
         )
     points = rules["curves"][curve_name]
 
@@ -658,8 +686,9 @@ def make_set(
 
     require_ids = set(require_ids or [])
     if require_ids:
-        # 초안 곡은 사용자가 명시 선택 — 슬롯/버킷/국가 필터로 빠졌으면
-        # 무필터 풀에서 되살려 넣는다. 믹싱 데이터가 없으면 배치 불가.
+        # Draft tracks are explicitly chosen by the user — if a slot/bucket/
+        # country filter dropped one, add it back from the unfiltered pool.
+        # If it has no mixing data at all, it can't be placed.
         pool_ids = {t.id for t in pool}
         missing = require_ids - pool_ids
         if missing:
@@ -668,16 +697,17 @@ def make_set(
             not_mixable = sorted(i for i in missing if i not in full)
             if not_mixable:
                 raise SequenceError(
-                    f"초안 곡 {len(not_mixable)}곡을 배치할 수 없습니다 "
-                    "(좋아요 목록에 없거나 BPM/키 보강 미완료): "
+                    f"Can't place {len(not_mixable)} draft track(s) "
+                    "(not in your Liked Songs, or not yet enriched with BPM/key): "
                     + ", ".join(not_mixable)
                 )
             pool.extend(full[i] for i in missing)
     if len(pool) < 2:
-        raise SequenceError(f"풀이 너무 작습니다 ({len(pool)}곡) — 필터를 넓히세요.")
+        raise SequenceError(f"Pool is too small ({len(pool)} tracks) — widen the filters.")
 
-    # 시드를 항상 구체값으로 확정해 결과에 기록 — 마음에 든 셋을
-    # --seed로 재현하고, Hermes가 고른 후보를 --create로 재실행할 수 있게
+    # Always resolve the seed to a concrete value and record it in the
+    # result — lets the user reproduce a set they liked with --seed, and
+    # lets Hermes re-run a chosen candidate with --create
     if seed is None:
         seed = random.Random().randrange(1_000_000)
     rng = random.Random(seed)
@@ -688,16 +718,17 @@ def make_set(
                               seed_track_id=seed_track_id,
                               require_ids=require_ids, rng=rng)
     else:
-        # 분 단위: 풀 평균으로 곡 수를 추정해 한 번 뽑고, 실제 뽑힌 곡들의
-        # 평균으로 재추정해 한 번 더 (엔진이 긴 extended mix를 선호해
-        # 사전 추정이 짧게 나오는 편향 보정)
+        # Minutes mode: estimate the track count from the pool's average
+        # duration, run once, then re-estimate from the actually-picked
+        # tracks' average and run again (corrects for the engine favoring
+        # long extended mixes, which biases the initial estimate short)
         target_ms = (minutes if minutes is not None
                      else rules["set"]["minutes"]) * 60_000
         avg_ms = sum(t.duration_ms for t in pool) / len(pool)
         seq = []
         for _ in range(2):
             n = min(max(2, round(target_ms / avg_ms)), len(pool))
-            n = max(n, len(require_ids))  # 초안 곡은 전부 들어가야 함
+            n = max(n, len(require_ids))  # every draft track must fit
             seq = sequence_tracks(pool, n, rules, points,
                                   seed_track_id=seed_track_id,
                                   require_ids=require_ids,
@@ -714,6 +745,6 @@ def make_set(
         "curve": curve_name,
         "seed": seed,
         "require_ids": require_ids,
-        # Spotify API가 폴더를 미지원해 이름 프리픽스로 생성물을 모은다
+        # the Spotify API doesn't support folders, so a name prefix groups generated playlists instead
         "playlist_prefix": rules["set"].get("playlist_prefix", ""),
     }

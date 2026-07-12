@@ -1,7 +1,8 @@
-"""SQLite 저장소.
+"""SQLite storage.
 
-스키마 버전은 PRAGMA user_version으로 관리한다. enrichment(BPM/키/무드)
-컬럼은 Phase 2에서 어댑터 확정 후 별도 테이블로 추가한다.
+Schema version is managed via PRAGMA user_version. The enrichment
+(BPM/key/mood) columns were added as a separate table once the adapter
+was finalized in Phase 2.
 """
 
 from __future__ import annotations
@@ -25,7 +26,7 @@ CREATE TABLE tracks (
 CREATE TABLE artists (
     spotify_id TEXT PRIMARY KEY,
     name TEXT NOT NULL,
-    genres TEXT  -- JSON 배열. NULL이면 아직 미조회.
+    genres TEXT  -- JSON array. NULL means not fetched yet.
 );
 CREATE TABLE track_artists (
     track_id TEXT NOT NULL REFERENCES tracks(spotify_id) ON DELETE CASCADE,
@@ -46,9 +47,9 @@ CREATE TABLE enrichment (
     track_id TEXT PRIMARY KEY REFERENCES tracks(spotify_id) ON DELETE CASCADE,
     source TEXT NOT NULL,
     bpm REAL,
-    bpm_alt REAL,          -- half/double-time 보정 BPM (보정 불필요 시 NULL)
-    key_int INTEGER,       -- 피치 클래스 0~11
-    mode INTEGER,          -- 1=장조, 0=단조
+    bpm_alt REAL,          -- half/double-time corrected BPM (NULL if no correction needed)
+    key_int INTEGER,       -- pitch class 0-11
+    mode INTEGER,          -- 1=major, 0=minor
     key_name TEXT,
     camelot TEXT,
     open_key TEXT,
@@ -59,17 +60,18 @@ CREATE TABLE enrichment (
     mood TEXT,
     mood_vector TEXT,      -- JSON
     genre TEXT,
-    feature_source TEXT,   -- 품질 플래그 (essentia_preview / acousticbrainz / ...)
-    isrc_matched INTEGER,  -- 응답 ISRC와 우리 ISRC 일치 여부 (NULL=비교 불가)
-    raw TEXT NOT NULL,     -- 원본 응답 보존 (Phase 3 재해석용)
+    feature_source TEXT,   -- quality flag (essentia_preview / acousticbrainz / ...)
+    isrc_matched INTEGER,  -- whether the response ISRC matches ours (NULL=not comparable)
+    raw TEXT NOT NULL,     -- preserves the raw response (for reinterpretation in Phase 3)
     fetched_at TEXT NOT NULL
 );
 ALTER TABLE tracks ADD COLUMN enrich_attempts INTEGER NOT NULL DEFAULT 0;
 """
 
-# v3의 UPDATE: 2026-02 변경 후 Dev Mode 앱에는 Spotify가 장르를 항상 빈
-# 배열로 반환해서(602/602 실측) 수집돼 있던 값이 전부 쓰레기 []였다.
-# NULL로 되돌려 새 소스(Last.fm 태그)가 다시 채우게 한다.
+# The UPDATE in v3: after the 2026-02 change, Spotify always returns an
+# empty array for genres on Dev Mode apps (confirmed 602/602), so every
+# value we'd already collected was garbage []. Reset to NULL so the new
+# source (Last.fm tags) can repopulate it.
 _SCHEMA_V3 = """
 CREATE TABLE track_class (
     track_id TEXT PRIMARY KEY REFERENCES tracks(spotify_id) ON DELETE CASCADE,
@@ -80,8 +82,9 @@ CREATE TABLE track_class (
 UPDATE artists SET genres = NULL
 """
 
-# Musicae DJ 분석 (Apify 액터 일괄 실행 결과를 import-musicae로 적재).
-# FreqBlog(enrichment)와 별도 테이블 — 곡 단위 장르와 DJ 점수 9종이 핵심.
+# Musicae DJ analysis (loaded via import-musicae from a batch Apify actor
+# run). A separate table from FreqBlog (enrichment) — the key value is
+# per-track genre and the 9 DJ scores.
 _SCHEMA_V4 = """
 CREATE TABLE musicae (
     track_id TEXT PRIMARY KEY REFERENCES tracks(spotify_id) ON DELETE CASCADE,
@@ -102,8 +105,8 @@ CREATE TABLE musicae (
 )
 """
 
-# 아티스트 국가 (MusicBrainz). NULL=미조회, ''=조회했으나 불명 —
-# ''로 기록해야 sync가 매번 재시도하지 않는다.
+# Artist country (MusicBrainz). NULL=not looked up, ''=looked up but
+# unknown — recording '' keeps sync from retrying every time.
 _SCHEMA_V5 = """
 ALTER TABLE artists ADD COLUMN country TEXT
 """
@@ -116,16 +119,18 @@ class Database:
     def __init__(self, path: Path | str):
         if isinstance(path, Path):
             path.parent.mkdir(parents=True, exist_ok=True)
-        # timeout 30s: sync 이중 실행 등으로 다른 프로세스가 쓰기 잠금을
-        # 쥐고 있을 때 기본 5초는 너무 짧아 바로 "database is locked"로
-        # 죽는다 (2026-07-04 Pi 실측)
+        # timeout 30s: when another process (e.g. a duplicate sync run) is
+        # holding the write lock, the default 5s is too short and fails
+        # immediately with "database is locked" (observed on Pi, 2026-07-04)
         self.conn = sqlite3.connect(path, timeout=30)
         self.conn.row_factory = sqlite3.Row
         self.conn.execute("PRAGMA foreign_keys = ON")
-        # WAL: 쓰기 중에도 읽기가 안 막히고(백필 중 sequence 가능) fsync가
-        # 줄어 Pi 스토리지에 유리. 모드는 DB 파일에 영속, synchronous는
-        # 연결마다 설정. 주의: DB를 scp로 옮길 땐 먼저
-        # `PRAGMA wal_checkpoint(TRUNCATE)` 후 복사 (-wal/-shm 잔여 방지).
+        # WAL: reads aren't blocked during writes (sequence can run during
+        # a backfill), and fewer fsyncs are friendlier to Pi storage.
+        # The mode persists in the DB file; synchronous is set per
+        # connection. Note: before copying the DB with scp, always run
+        # `PRAGMA wal_checkpoint(TRUNCATE)` first and copy only the .db
+        # file (to avoid leftover -wal/-shm files).
         self.conn.execute("PRAGMA journal_mode = WAL")
         self.conn.execute("PRAGMA synchronous = NORMAL")
         self._migrate()
@@ -137,10 +142,12 @@ class Database:
         self.conn.commit()
 
     def _migrate(self) -> None:
-        # executescript는 문장마다 자동 커밋되어 중단 시 DB가 어중간한
-        # 상태(테이블은 있는데 user_version은 그대로)로 남는다. 명시적
-        # 트랜잭션으로 스키마 변경과 버전 갱신을 원자적으로 묶고,
-        # BEGIN IMMEDIATE + 버전 재확인으로 동시 실행도 안전하게 한다.
+        # executescript auto-commits after every statement, so an
+        # interruption can leave the DB half-migrated (tables created but
+        # user_version unchanged). Wrap the schema change and version
+        # bump in an explicit transaction to make them atomic, and use
+        # BEGIN IMMEDIATE + a version recheck to stay safe under
+        # concurrent execution.
         for target, script in enumerate(_MIGRATIONS, start=1):
             if self.conn.execute("PRAGMA user_version").fetchone()[0] >= target:
                 continue
@@ -165,8 +172,9 @@ class Database:
         return row is not None
 
     def has_track_version(self, spotify_id: str, added_at: str) -> bool:
-        """같은 added_at으로 이미 저장돼 있으면 True. 재좋아요는 added_at이
-        바뀌므로 False가 되어 증분 동기화가 놓치지 않는다."""
+        """True if a track with the same added_at is already stored.
+        Re-liking a track changes added_at, so this returns False and
+        incremental sync won't miss it."""
         row = self.conn.execute(
             "SELECT 1 FROM tracks WHERE spotify_id = ? AND added_at = ? AND is_liked = 1",
             (spotify_id, added_at),
@@ -200,7 +208,7 @@ class Database:
         )
 
     def mark_unliked_except(self, seen_ids: set[str]) -> int:
-        """전체 동기화에서 더 이상 보이지 않는 곡을 is_liked=0으로 표시."""
+        """Mark tracks no longer seen in a full sync as is_liked=0."""
         self.conn.execute(
             "CREATE TEMP TABLE IF NOT EXISTS seen_ids (id TEXT PRIMARY KEY)"
         )
@@ -241,21 +249,21 @@ class Database:
         return [r["spotify_id"] for r in rows]
 
     def artists_missing_tags(self) -> list[tuple[str, str]]:
-        """태그 미수집 아티스트의 (id, 이름) — Last.fm은 이름으로 조회한다."""
+        """(id, name) pairs for artists still missing tags — Last.fm looks them up by name."""
         rows = self.conn.execute(
             "SELECT spotify_id, name FROM artists WHERE genres IS NULL"
         ).fetchall()
         return [(r["spotify_id"], r["name"]) for r in rows]
 
     def artists_missing_country(self) -> list[tuple[str, str]]:
-        """국가 미조회 아티스트의 (id, 이름) — MusicBrainz는 이름으로 조회."""
+        """(id, name) pairs for artists still missing country — MusicBrainz looks them up by name."""
         rows = self.conn.execute(
             "SELECT spotify_id, name FROM artists WHERE country IS NULL"
         ).fetchall()
         return [(r["spotify_id"], r["name"]) for r in rows]
 
     def set_artist_country(self, spotify_id: str, country: str) -> None:
-        """국가 기록 — 불명이면 ''로 저장해 무한 재시도를 막는다."""
+        """Record country — store '' for unknown to avoid endless retries."""
         self.conn.execute(
             "UPDATE artists SET country = ? WHERE spotify_id = ?",
             (country, spotify_id),
@@ -264,8 +272,9 @@ class Database:
     def set_artist_genres(
         self, spotify_id: str, name: str | None, genres: list[str]
     ) -> None:
-        """genres를 저장한다. name이 None이면 기존 이름 유지 (API가 null을
-        반환한 아티스트도 빈 배열로 기록해 무한 재시도를 막는다)."""
+        """Store genres. If name is None, keep the existing name (artists
+        for which the API returns null are still recorded with an empty
+        array to avoid endless retries)."""
         self.conn.execute(
             "UPDATE artists SET name = COALESCE(?, name), genres = ? WHERE spotify_id = ?",
             (name, json.dumps(genres, ensure_ascii=False), spotify_id),
@@ -274,13 +283,17 @@ class Database:
     # ---- enrichment ----
 
     def tracks_pending_enrichment(self, limit: int | None = None) -> list[dict]:
-        """보강 대기 중인 곡 + 대표 아티스트 (없으면 NULL — 호출측에서 처리).
+        """Tracks pending enrichment + primary artist (NULL if none —
+        handled by the caller).
 
-        재시도 곡(attempts 높은 순)을 먼저 돌려준다: 어제 202로 큐잉된 곡은
-        오늘 준비돼 있을 확률이 높고 수집은 온디맨드 일일 한도를 소비하지
-        않으므로, 새 곡(신규 분석 트리거)보다 먼저 걷어야 드립이 실제로
-        쌓인다 — attempts 오름차순이면 매일 새 분석만 트리거하다 429로 끊겨
-        준비된 결과를 몇 주간 하나도 못 걷는다."""
+        Returns retry tracks first (highest attempts first): a track
+        queued with a 202 yesterday is likely ready today, and collecting
+        it doesn't consume the on-demand daily quota, so it needs to be
+        picked up before new tracks (which trigger fresh analysis) for
+        the drip-feed to actually accumulate results — ordering by
+        attempts ascending would mean every day triggers only new
+        analyses until hitting 429, never collecting ready results for
+        weeks."""
         sql = """SELECT t.spotify_id, t.name, t.isrc, t.enrich_attempts,
                         a.name AS artist
                  FROM tracks t
@@ -303,8 +316,9 @@ class Database:
         *,
         finalize: bool = True,
     ) -> None:
-        """보강 데이터 저장. finalize=False면 데이터만 저장하고 pending을
-        유지한다 (서버측 backfill 완료 후 재조회로 갱신하기 위해)."""
+        """Store enrichment data. If finalize=False, only the data is
+        saved and the status stays pending (so it can be refreshed by a
+        later re-fetch once the server-side backfill completes)."""
         cols = (
             "bpm", "bpm_alt", "key_int", "mode", "key_name", "camelot", "open_key",
             "energy", "danceability", "valence", "loudness_db",
@@ -328,10 +342,12 @@ class Database:
     def bump_enrich_attempt(
         self, track_id: str, max_attempts: int, terminal_status: str = "failed"
     ) -> None:
-        """시도 횟수 증가, 한도 도달 시 terminal_status로 전환.
+        """Increment the attempt count, switching to terminal_status once
+        the limit is reached.
 
-        partial 보강(데이터는 있으나 backfill 대기)은 terminal_status='enriched'
-        로 불러 부분 데이터를 그대로 확정한다."""
+        For partial enrichment (data exists but is awaiting backfill),
+        call with terminal_status='enriched' to finalize the partial
+        data as-is."""
         self.conn.execute(
             "UPDATE tracks SET enrich_attempts = enrich_attempts + 1 WHERE spotify_id = ?",
             (track_id,),
@@ -348,7 +364,7 @@ class Database:
             (track_id,),
         )
 
-    # ---- Musicae (Apify 일괄 분석) ----
+    # ---- Musicae (Apify batch analysis) ----
 
     def upsert_musicae(self, track_id: str, fields: dict, raw: str, imported_at: str) -> None:
         cols = (
@@ -371,14 +387,16 @@ class Database:
         ).fetchall()
         return {r["spotify_id"] for r in rows}
 
-    # ---- 분류 (Phase 3) ----
+    # ---- Classification (Phase 3) ----
 
     def tracks_for_classify(self) -> list[dict]:
-        """분류 입력: 좋아요 전 곡 + 가진 데이터 전부 (없는 축은 NULL).
+        """Classification input: all liked tracks + whatever data exists
+        (axes with no data are NULL).
 
-        아티스트 태그만 있어도 장르 버킷은 가능하므로 enrichment가 없는
-        곡도 포함한다. FreqBlog(e)와 Musicae(m)가 둘 다 있으면 수치는
-        FreqBlog 우선(신뢰 축 결정), 결측만 Musicae로 보충한다."""
+        Tracks without enrichment are included too, since artist tags
+        alone are enough to determine a genre bucket. When both FreqBlog
+        (e) and Musicae (m) are present, numeric values prefer FreqBlog
+        (the trusted axis), with Musicae only filling in gaps."""
         rows = self.conn.execute(
             """SELECT t.spotify_id, e.bpm, e.energy, e.valence, e.danceability, e.genre,
                       m.bpm AS m_bpm, m.energy AS m_energy, m.valence AS m_valence,
@@ -404,8 +422,9 @@ class Database:
     def replace_track_class(
         self, rows: list[tuple[str, str, str]], classified_at: str
     ) -> None:
-        """분류 결과 전체 교체 — classify는 YAML 규칙에서 항상 재계산되므로
-        누적이 아니라 통째로 갈아끼운다 (멱등)."""
+        """Replace the entire classification result — since classify
+        always recomputes from the YAML rules, this does a full swap
+        rather than an accumulation (idempotent)."""
         self.conn.execute("DELETE FROM track_class")
         self.conn.executemany(
             """INSERT INTO track_class (track_id, genre_bucket, dj_slots, classified_at)
@@ -414,14 +433,16 @@ class Database:
         )
         self.conn.commit()
 
-    # ---- 시퀀싱 (Phase 4) ----
+    # ---- Sequencing (Phase 4) ----
 
     def tracks_for_sequence(self) -> list[dict]:
-        """시퀀싱 입력: 좋아요 곡 + 버킷/슬롯 + 믹싱 축 + 대표 아티스트.
+        """Sequencing input: liked tracks + bucket/slots + mixing axes +
+        primary artist.
 
-        수치 축은 classify와 동일하게 FreqBlog 우선, 결측만 Musicae 보충.
-        key_confidence는 FreqBlog raw에만 있어 raw를 그대로 넘긴다
-        (호출측에서 파싱 — 컬럼 추가 마이그레이션보다 싸다)."""
+        Numeric axes follow the same rule as classify: FreqBlog first,
+        with Musicae filling in gaps. key_confidence only exists in the
+        FreqBlog raw payload, so raw is passed through as-is (parsed by
+        the caller — cheaper than a migration to add a column)."""
         rows = self.conn.execute(
             """SELECT t.spotify_id, t.name, t.duration_ms, t.isrc,
                       a.name AS artist, a.country AS artist_country,
@@ -459,7 +480,7 @@ class Database:
         )
         self.conn.commit()
 
-    # ---- 현황 ----
+    # ---- Stats ----
 
     def stats(self) -> dict:
         def one(sql: str) -> int:

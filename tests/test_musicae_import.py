@@ -33,7 +33,7 @@ def db():
     d.close()
 
 
-# Apify 액터 내보내기 형태 — track이 track_ 접두사로 평탄화되고 ID는 target에
+# Apify actor export shape — track is flattened with a track_ prefix and the ID is in target
 ACTOR_ITEM = {
     "target": "t1",
     "url": "https://open.spotify.com/track/t1",
@@ -95,7 +95,7 @@ def test_import_records_catalog_miss_to_avoid_recharge(db, tmp_path):
     f.write_text(json.dumps([ACTOR_MISS]))
     result = import_file(db, f)
     assert result["miss"] == 1
-    # 빈 행이 기록돼 export_ids가 다음 배치에서 제외한다
+    # an empty row is recorded so export_ids excludes it from the next batch
     row = db.conn.execute("SELECT * FROM musicae WHERE track_id='t1'").fetchone()
     assert row["genres"] is None
     ids = db.conn.execute(
@@ -115,5 +115,5 @@ def test_import_is_idempotent(db, tmp_path):
     f = tmp_path / "export.json"
     f.write_text(json.dumps([SAMPLE_ITEM]))
     import_file(db, f)
-    import_file(db, f)  # INSERT OR REPLACE — 중복 실행 안전
+    import_file(db, f)  # INSERT OR REPLACE — safe to run more than once
     assert db.stats()["musicae"] == 1

@@ -61,7 +61,7 @@ def test_artist_genre_lifecycle(db):
     assert set(db.artist_ids_missing_genres()) == {"a1", "a2"}
 
     db.set_artist_genres("a1", "Artist One", ["k-indie", "korean r&b"])
-    db.set_artist_genres("a2", None, [])  # API가 null을 반환한 경우
+    db.set_artist_genres("a2", None, [])  # when the API returns null
     assert db.artist_ids_missing_genres() == []
 
     row = db.conn.execute(
@@ -71,7 +71,7 @@ def test_artist_genre_lifecycle(db):
     row2 = db.conn.execute(
         "SELECT name FROM artists WHERE spotify_id = 'a2'"
     ).fetchone()
-    assert row2["name"] == "Artist Two"  # name=None이면 기존 이름 유지
+    assert row2["name"] == "Artist Two"  # name=None keeps the existing name
 
 
 def test_set_track_artists_replaces(db):

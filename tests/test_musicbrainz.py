@@ -24,7 +24,7 @@ def test_country_from_top_hit():
 
 
 def test_low_score_hit_distrusted():
-    # 동명이인 오매칭 방지 — 신뢰 컷 미달이면 None
+    # avoids mismatches from same-named artists — None if below the trust threshold
     payload = {"artists": [{"name": "Similar Name", "score": 70, "country": "US"}]}
     client = make_client(lambda req: httpx.Response(200, json=payload))
     assert client.artist_country("Some Artist") is None
@@ -42,7 +42,7 @@ def test_area_iso_code_fallback_and_uppercase():
 def test_no_results_and_no_country():
     client = make_client(lambda req: httpx.Response(200, json={"artists": []}))
     assert client.artist_country("Nobody") is None
-    payload = {"artists": [{"name": "X", "score": 100}]}  # 국가 정보 자체가 없음
+    payload = {"artists": [{"name": "X", "score": 100}]}  # no country data at all
     client = make_client(lambda req: httpx.Response(200, json=payload))
     assert client.artist_country("X") is None
 
@@ -76,6 +76,6 @@ def test_sync_artist_countries_records_unknown_as_empty():
     rows = {r["spotify_id"]: r["country"] for r in db.conn.execute(
         "SELECT spotify_id, country FROM artists")}
     assert rows == {"a1": "KR", "a2": ""}
-    # 재실행 시 미조회분 없음 (''도 조회 완료로 취급)
+    # nothing left unresolved on a re-run ('' also counts as resolved)
     assert db.artists_missing_country() == []
     db.close()

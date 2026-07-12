@@ -66,7 +66,7 @@ def test_queued_stays_pending_until_max_attempts(db):
     for i in range(MAX_ATTEMPTS - 1):
         enrich_pending(adapter, db)
         assert db.stats()["enrichment_pending"] == 1, f"attempt {i + 1}"
-    enrich_pending(adapter, db)  # MAX_ATTEMPTS번째 → failed
+    enrich_pending(adapter, db)  # MAX_ATTEMPTS-th attempt → failed
     assert db.stats()["enrichment_pending"] == 0
     assert db.stats()["enrichment_failed"] == 1
 
@@ -83,7 +83,7 @@ def test_not_found_fails_immediately(db):
 def test_rate_limited_stops_run_and_keeps_progress(db):
     for tid in ("t1", "t2", "t3"):
         add_track(db, tid)
-    # 시도 횟수 오름차순 정렬이라 t1, t2, t3 순서로 처리됨
+    # Sorted by attempt count ascending, so they're processed t1, t2, t3
     adapter = ScriptedAdapter(
         {
             "t1": OK,
@@ -94,7 +94,7 @@ def test_rate_limited_stops_run_and_keeps_progress(db):
     result = enrich_pending(adapter, db)
     assert result["enriched"] == 1
     assert result["rate_limited"] is True
-    assert adapter.calls == ["t1", "t2"]  # t3는 호출조차 안 됨
+    assert adapter.calls == ["t1", "t2"]  # t3 isn't even called
     assert db.stats()["enriched"] == 1
     assert db.stats()["enrichment_pending"] == 2
 
@@ -130,8 +130,8 @@ def test_partial_hit_stores_data_but_stays_pending(db):
     result = enrich_pending(ScriptedAdapter({"t1": PARTIAL}), db)
     assert result["partial"] == 1
     row = db.conn.execute("SELECT bpm FROM enrichment WHERE track_id='t1'").fetchone()
-    assert row["bpm"] == 100.0  # 부분 데이터는 저장되고
-    assert db.stats()["enrichment_pending"] == 1  # 재조회 대상으로 남는다
+    assert row["bpm"] == 100.0  # partial data is stored
+    assert db.stats()["enrichment_pending"] == 1  # and stays pending for a re-check
 
 
 def test_partial_then_full_response_upgrades(db):
@@ -151,7 +151,7 @@ def test_partial_finalizes_as_enriched_at_max_attempts(db):
     adapter = ScriptedAdapter({"t1": PARTIAL})
     for _ in range(MAX_ATTEMPTS):
         enrich_pending(adapter, db)
-    # 부분 데이터라도 버리지 않고 enriched로 확정한다 (failed 아님)
+    # Even partial data isn't discarded — it's finalized as enriched (not failed)
     assert db.stats()["enriched"] == 1
     assert db.stats()["enrichment_failed"] == 0
 
@@ -164,7 +164,7 @@ def test_pending_queue_serves_retry_candidates_first(db):
     )
     db.commit()
     ids = [r["spotify_id"] for r in db.tracks_pending_enrichment()]
-    assert ids[0] == "retrying"  # 어제 큐잉된 곡(수집만 하면 됨)이 먼저
+    assert ids[0] == "retrying"  # tracks queued yesterday (just need collecting) go first
 
 
 def test_artistless_track_is_failed_not_stranded(db):
@@ -172,8 +172,8 @@ def test_artistless_track_is_failed_not_stranded(db):
         spotify_id="t1", name="S", album=None, album_id=None,
         isrc=None, duration_ms=1000, added_at="2026-07-01T00:00:00Z",
     )
-    db.commit()  # track_artists 없음 — 조회 질의를 만들 수 없는 곡
-    result = enrich_pending(ScriptedAdapter({}), db)  # 어댑터 호출 없이 처리돼야 함
+    db.commit()  # no track_artists row — a track with no way to build a lookup query
+    result = enrich_pending(ScriptedAdapter({}), db)  # must be handled without calling the adapter
     assert result["failed"] == 1
     assert db.stats()["enrichment_pending"] == 0
 
@@ -201,15 +201,15 @@ def test_progress_committed_when_adapter_raises(tmp_path):
         enrich_pending(Flaky(), db)
     db.close()
 
-    reopened = Database(path)  # 커밋 안 된 트랜잭션은 close 시 롤백되므로
-    assert reopened.stats()["enriched"] == 2  # 진행분이 살아있어야 한다
+    reopened = Database(path)  # an uncommitted transaction is rolled back on close,
+    assert reopened.stats()["enriched"] == 2  # so progress so far must have survived
     reopened.close()
 
 
 def test_second_connection_does_not_remigrate(tmp_path):
     path = tmp_path / "m.db"
     db1 = Database(path)
-    db2 = Database(path)  # 재마이그레이션을 시도하면 CREATE TABLE이 터진다
+    db2 = Database(path)  # a re-migration attempt would blow up on CREATE TABLE
     assert db2.conn.execute("PRAGMA user_version").fetchone()[0] == LATEST_SCHEMA_VERSION
     db1.close()
     db2.close()
@@ -229,15 +229,15 @@ def test_v1_db_migrates_to_latest(tmp_path):
     db = Database(path)
     assert db.conn.execute("PRAGMA user_version").fetchone()[0] == LATEST_SCHEMA_VERSION
     row = db.conn.execute("SELECT enrich_attempts FROM tracks").fetchone()
-    assert row["enrich_attempts"] == 0  # 새 컬럼이 기본값으로 붙음
-    db.conn.execute("SELECT * FROM enrichment").fetchall()  # 테이블 존재
-    db.conn.execute("SELECT * FROM track_class").fetchall()  # v3 테이블 존재
+    assert row["enrich_attempts"] == 0  # new column attached with its default value
+    db.conn.execute("SELECT * FROM enrichment").fetchall()  # table exists
+    db.conn.execute("SELECT * FROM track_class").fetchall()  # v3 table exists
     db.close()
 
 
 def test_v2_db_migration_wipes_dead_spotify_genres(tmp_path):
-    # Pi의 실DB가 v2 상태 — Spotify가 빈 배열만 줬던 장르를 NULL로 되돌려
-    # Last.fm 태그가 다시 채우게 한다
+    # The Pi's live DB is at v2 — reset the genres Spotify only ever gave us
+    # as an empty array back to NULL so Last.fm tags can fill them in again
     from mixmaster.db import _SCHEMA_V2
 
     path = tmp_path / "v2.db"
@@ -256,12 +256,12 @@ def test_v2_db_migration_wipes_dead_spotify_genres(tmp_path):
     db = Database(path)
     assert db.conn.execute("PRAGMA user_version").fetchone()[0] == LATEST_SCHEMA_VERSION
     row = db.conn.execute("SELECT genres FROM artists WHERE spotify_id='a1'").fetchone()
-    assert row["genres"] is None  # 쓰레기 [] 가 초기화됨
+    assert row["genres"] is None  # the garbage [] got reset
     assert db.artists_missing_tags() == [("a1", "A")]
     db.close()
 
 
-# ---- FreqBlog 어댑터 ----
+# ---- FreqBlog adapter ----
 
 FREQBLOG_HIT = {
     "track_name": "Takedown",
@@ -302,11 +302,11 @@ def test_freqblog_maps_fields_and_isrc_case_insensitive():
     f = outcome.fields
     assert f["bpm"] == 143.97
     assert f["camelot"] == "4B"
-    assert f["energy"] is None  # acousticbrainz 출신 — null 허용
+    assert f["energy"] is None  # sourced from acousticbrainz — null is allowed
     assert f["feature_source"] == "acousticbrainz"
-    assert f["isrc_matched"] == 1  # 대소문자 무시 일치
+    assert f["isrc_matched"] == 1  # case-insensitive match
     assert json.loads(f["mood_vector"])["aggressive"] == 0.9914
-    assert outcome.partial is True  # backfill 대기 + energy null → 재조회 대상
+    assert outcome.partial is True  # backfill pending + energy null → re-check candidate
 
 
 def test_freqblog_full_hit_is_not_partial():

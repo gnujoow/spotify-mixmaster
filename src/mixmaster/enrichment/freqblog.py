@@ -1,8 +1,9 @@
-"""FreqBlog 어댑터 (주 소스).
+"""FreqBlog adapter (primary source).
 
-GET /lookup?track=..&artist=.. — 이 경로만 카탈로그 미스 시 온디맨드 분석을
-트리거한다 (202 → 보통 ~60초 내 준비, 무료 티어는 하루 ~50곡).
-응답 스키마와 실측 특성은 docs/api-responses.md 참고.
+GET /lookup?track=..&artist=.. — only this endpoint triggers an on-demand
+analysis on a catalog miss (202 -> usually ready within ~60s, ~50
+tracks/day on the free tier). See docs/api-responses.md for the response
+schema and observed behavior.
 """
 
 from __future__ import annotations
@@ -33,9 +34,10 @@ class FreqBlogAdapter(EnrichmentAdapter):
         resp = self._get(track)
         if resp.status_code == 200:
             data = resp.json()
-            # 카탈로그 히트지만 구형 데이터셋(AcousticBrainz 등) 출신이라
-            # energy가 비고 서버측 재분석(backfill)이 대기 중인 응답 —
-            # 저장은 하되 pending으로 남겨 나중에 재조회한다.
+            # A catalog hit, but it came from an older dataset (e.g.
+            # AcousticBrainz) so energy is empty and a server-side
+            # re-analysis (backfill) is pending — save it, but leave it
+            # as pending so we re-fetch it later.
             partial = (
                 data.get("backfill_status") == "queued"
                 and data.get("energy") is None
@@ -51,10 +53,11 @@ class FreqBlogAdapter(EnrichmentAdapter):
         if resp.status_code == 404:
             return EnrichmentOutcome(status="not_found", detail=resp.text[:200])
         if resp.status_code == 429:
-            # 월 쿼터·일일 fair-use·동시성 캡 모두 429 — 이번 실행은 여기까지
+            # Monthly quota, daily fair-use, and concurrency caps all
+            # return 429 — this run stops here.
             return EnrichmentOutcome(status="rate_limited", detail=resp.text[:200])
         raise EnrichmentError(
-            f"freqblog /lookup 실패 ({resp.status_code}): {resp.text[:200]}"
+            f"freqblog /lookup failed ({resp.status_code}): {resp.text[:200]}"
         )
 
     def _get(self, track: TrackToEnrich) -> httpx.Response:
@@ -73,7 +76,7 @@ class FreqBlogAdapter(EnrichmentAdapter):
                 time.sleep(2**attempt)
                 continue
             return resp
-        raise EnrichmentError(f"freqblog 네트워크 오류: {last}")
+        raise EnrichmentError(f"freqblog network error: {last}")
 
     @staticmethod
     def _map_fields(data: dict, track: TrackToEnrich) -> dict:

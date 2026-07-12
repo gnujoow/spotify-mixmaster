@@ -23,7 +23,7 @@ def test_tags_filtered_by_weight_and_lowercased():
             "tag": [
                 {"name": "Deep House", "count": 100},
                 {"name": "electronic", "count": 45},
-                {"name": "seen live", "count": 3},  # 가중치 미달 — 컷
+                {"name": "seen live", "count": 3},  # below weight threshold — cut
             ]
         }
     }
@@ -32,7 +32,7 @@ def test_tags_filtered_by_weight_and_lowercased():
 
 
 def test_single_tag_dict_quirk():
-    # 태그가 1개면 Last.fm이 배열 대신 객체를 준다
+    # when there's only one tag, Last.fm returns an object instead of an array
     payload = {"toptags": {"tag": {"name": "House", "count": 100}}}
     client = make_client(lambda req: httpx.Response(200, json=payload))
     assert client.artist_top_tags("X") == ["house"]

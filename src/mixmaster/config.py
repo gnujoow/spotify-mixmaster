@@ -1,4 +1,4 @@
-"""설정 로딩: config.toml + 환경변수 오버라이드."""
+"""Config loading: config.toml + environment variable overrides."""
 
 from __future__ import annotations
 
@@ -17,16 +17,16 @@ class Config:
     client_id: str
     redirect_port: int
     data_dir: Path
-    # Phase 2 enrichment API 키 (없어도 Phase 1은 동작)
+    # Phase 2 enrichment API keys (Phase 1 works fine without them)
     musicae_api_key: str | None = None
     freqblog_api_key: str | None = None
-    # 아티스트 태그 소스 (Spotify 장르가 Dev Mode에서 빈 값이라 대체)
+    # Artist tag source (substitutes for Spotify genres, which are empty in Dev Mode)
     lastfm_api_key: str | None = None
 
     @property
     def redirect_uri(self) -> str:
-        # Spotify는 2025-04부터 신규 앱의 redirect URI에 localhost 대신
-        # 루프백 IP(127.0.0.1)를 요구한다.
+        # As of 2025-04, Spotify requires new apps to use the loopback IP
+        # (127.0.0.1) instead of localhost for the redirect URI.
         return f"http://127.0.0.1:{self.redirect_port}/callback"
 
     @property
@@ -39,8 +39,9 @@ class Config:
 
 
 def load_config(path: Path | None = None) -> Config:
-    # 인자나 MIXMASTER_CONFIG로 명시된 경로가 없으면 조용히 기본값으로 넘어가지
-    # 않는다 (엉뚱한 위치에 새 DB/토큰을 만들게 됨). 기본 ./config.toml만 선택적.
+    # If no path is given via argument or MIXMASTER_CONFIG, we don't silently
+    # fall back to a default (that would create a new DB/tokens in the wrong
+    # place). Only the default ./config.toml is optional.
     explicit = path is not None or "MIXMASTER_CONFIG" in os.environ
     if path is None:
         path = Path(os.environ.get("MIXMASTER_CONFIG") or "config.toml")
@@ -49,15 +50,16 @@ def load_config(path: Path | None = None) -> Config:
         try:
             data = tomllib.loads(path.read_text())
         except (OSError, tomllib.TOMLDecodeError) as e:
-            raise ConfigError(f"설정 파일을 읽을 수 없습니다 ({path}): {e}") from e
+            raise ConfigError(f"Could not read config file ({path}): {e}") from e
     elif explicit:
-        raise ConfigError(f"지정한 설정 파일이 없습니다: {path}")
+        raise ConfigError(f"Specified config file does not exist: {path}")
     spotify = data.get("spotify", {})
     client_id = os.environ.get("SPOTIFY_CLIENT_ID") or spotify.get("client_id")
     if not client_id:
         raise ConfigError(
-            "Spotify client_id가 없습니다. config.toml의 [spotify] client_id 또는 "
-            "SPOTIFY_CLIENT_ID 환경변수를 설정하세요. (config.example.toml 참고)"
+            "Spotify client_id is missing. Set [spotify] client_id in config.toml "
+            "or the SPOTIFY_CLIENT_ID environment variable. "
+            "(see config.example.toml)"
         )
     enrichment = data.get("enrichment", {})
     return Config(
