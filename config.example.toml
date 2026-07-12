@@ -1,15 +1,15 @@
-# cp config.example.toml config.toml 후 client_id를 채우세요.
-# client_id는 비밀값은 아니지만(PKCE) 개인 설정이므로 config.toml은 gitignore됩니다.
+# Copy this to config.toml, then fill in client_id.
+# client_id isn't a secret (PKCE), but it's a personal setting, so config.toml is gitignored.
 
-data_dir = "data"  # SQLite DB와 토큰 저장 위치
+data_dir = "data"  # where the SQLite DB and tokens are stored
 
 [spotify]
 client_id = ""
-redirect_port = 8888  # Spotify 대시보드의 Redirect URI 포트와 일치해야 함
+redirect_port = 8888  # must match the Redirect URI port in the Spotify dashboard
 
 [enrichment]
-# 환경변수 MUSICAE_API_KEY / FREQBLOG_API_KEY / LASTFM_API_KEY가 우선한다.
-# 환경변수 대신 여기 적어도 됨 (config.toml은 gitignore되어 있음).
+# The MUSICAE_API_KEY / FREQBLOG_API_KEY / LASTFM_API_KEY env vars take priority.
+# You can put them here instead — config.toml is gitignored.
 # musicae_api_key = ""
 # freqblog_api_key = ""
-# lastfm_api_key = ""   # 아티스트 태그 수집 (https://www.last.fm/api/account/create)
+# lastfm_api_key = ""   # artist tag collection (https://www.last.fm/api/account/create)

@@ -12,9 +12,10 @@ wheels/
 # Test caches
 .pytest_cache/
 
-# 개인 설정 및 로컬 데이터 (토큰, SQLite)
+# Personal config and local data (tokens, SQLite)
 config.toml
 data/
 
-# 개인 작업 컨텍스트 (Claude Code 메모, 운영 환경 정보 포함 — 공개 금지)
+# Personal working notes (Claude Code memory, includes operational
+# environment details — not for publication)
 CLAUDE.md
