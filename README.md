@@ -1,12 +1,14 @@
 # mixmaster
 
-Spotify 좋아요(Liked Songs) 곡을 DJ 관점으로 정렬해 플레이리스트를
-자동 생성하는 CLI 도구.
+플레이리스트를 만드는 건 노력이 많이 들어요. DJ 관점에서는 리스트된
+음악에서 큐레이션하는 게 일이죠. 좋아하는 노래에서 장르·무드에 맞게
+자동으로 생성해보세요.
 
 하모닉 믹싱(Camelot 휠), BPM 흐름, 에너지 곡선을 기준으로 빔 서치가
-트랙리스트를 짠다. [hermes-agent](https://github.com/NousResearch/hermes-agent)
-스킬을 붙이면 텔레그램에서 *"새벽 드라이브용 한 시간 만들어줘"* 같은
-자연어로도 쓸 수 있다.
+트랙리스트를 짭니다.
+
+CLI로도 사용할 수 있고, [hermes-agent](https://github.com/NousResearch/hermes-agent)를
+이용해서 사용할 수도 있어요.
 
 ```
  6. [ 5A 124.0 E0.92 2022] Work It Out     Trimtone     disco house  5A→5A same(1.00) Δbpm 0.0%
@@ -42,9 +44,17 @@ Spotify 좋아요(Liked Songs) 곡을 DJ 관점으로 정렬해 플레이리스�
 > BPM/키/에너지는 FreqBlog, 장르는 Last.fm 태그로 대체한다.
 > 상세는 [docs/api-responses.md](docs/api-responses.md) 참고.
 
-## 설치
+## Pre-requisite
 
-[uv](https://docs.astral.sh/uv/)와 Python 3.12+가 필요하다.
+- [uv](https://docs.astral.sh/uv/) + Python 3.12+
+- Spotify 계정과 [개발자 대시보드](https://developer.spotify.com/dashboard)에서
+  만든 앱의 Client ID (설정 방법은 아래)
+- [FreqBlog](https://freqblog.com) API 키 — BPM/키/에너지 보강
+- [Last.fm](https://www.last.fm/api/account/create) API 키 — 아티스트 태그
+- (선택) [Apify](https://apify.com/musicae/dj-track-audio-analyzer) 계정 —
+  Musicae 곡 단위 장르·DJ 점수 배치 분석
+
+## 설치
 
 ```sh
 git clone https://github.com/gnujoow/mixmaster.git
@@ -127,10 +137,10 @@ uv run mixmaster resequence <URL> [--apply | --create "이름"]
 | `--create "이름"` | 비공개 플레이리스트로 발행 |
 | `--json` / `--json-out PATH` | 구조화 출력 (에이전트 연동용) |
 
-## hermes-agent 연동 (텔레그램)
+## hermes-agent 연동
 
-Raspberry Pi 등에서 [hermes-agent](https://github.com/NousResearch/hermes-agent)를
-돌리고 있다면 스킬로 등록해 텔레그램에서 자연어로 쓸 수 있다:
+[hermes-agent](https://github.com/NousResearch/hermes-agent)를 쓰고
+있다면 스킬로 등록해 자연어로 셋 생성을 트리거할 수 있다:
 
 - 스킬 패키지: [`hermes/mixmaster-dj/SKILL.md`](hermes/mixmaster-dj/SKILL.md)
 - 상세 레시피(자연어→옵션 번역, 후보 크리틱 루프, 운영 알림):
