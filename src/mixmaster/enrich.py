@@ -27,9 +27,15 @@ COMMIT_EVERY = 20
 
 
 def enrich_pending(
-    adapter: EnrichmentAdapter, db: Database, *, limit: int | None = None
+    adapter: EnrichmentAdapter,
+    db: Database,
+    *,
+    limit: int | None = None,
+    track_ids: list[str] | None = None,
 ) -> dict[str, Any]:
-    pending = db.tracks_pending_enrichment(limit)
+    """track_ids restricts the run to those tracks (still only the ones
+    actually pending) — used by enrich --from-playlist."""
+    pending = db.tracks_pending_enrichment(limit, track_ids=track_ids)
     counts = {"enriched": 0, "partial": 0, "queued": 0, "failed": 0}
     rate_limited = False
     try:

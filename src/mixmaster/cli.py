@@ -40,6 +40,19 @@ def main() -> None:
     p_enrich.add_argument(
         "--limit", type=int, default=None, help="Max number of tracks to process this run"
     )
+    p_enrich.add_argument(
+        "--from-playlist", metavar="REF", dest="from_playlist",
+        help="Pull this playlist's tracks (URL/ID) into the library first, "
+             "then enrich just those and re-run classify — for playlists "
+             "with tracks outside your Liked Songs. Needs a token — Pi only",
+    )
+    p_enrich.add_argument(
+        "--rules",
+        type=Path,
+        default=Path("config/classify.yaml"),
+        help="Classification rules YAML for the post-enrich classify "
+             "(only used with --from-playlist)",
+    )
     p_classify = sub.add_parser(
         "classify", help="Classify genre buckets + DJ slots (YAML rules, idempotent)"
     )
@@ -208,10 +221,30 @@ def _run(args: argparse.Namespace) -> None:
                     "No FreqBlog API key set. Set config.toml [enrichment] "
                     "freqblog_api_key or the FREQBLOG_API_KEY env var."
                 )
+            track_ids = None
+            if args.from_playlist:
+                pl_id = sequence_mod.parse_playlist_ref(args.from_playlist)
+                with SpotifyClient(auth) as client:
+                    pl = sync_mod.ingest_playlist_tracks(client, db, pl_id)
+                if not pl["ids"]:
+                    raise EnrichmentError(
+                        "Couldn't read any tracks from the playlist — check the "
+                        "ID, or you may need to re-authenticate "
+                        "(playlist-read-private scope)."
+                    )
+                print(
+                    f"Playlist: {len(pl['ids'])} tracks "
+                    f"({pl['added']} new, {pl['existing']} already in the library"
+                    + (f", {pl['skipped']} skipped (local files, etc.)" if pl["skipped"] else "")
+                    + ")"
+                )
+                track_ids = pl["ids"]
             adapter = FreqBlogAdapter(cfg.freqblog_api_key)
             try:
                 print("Enriching (FreqBlog)...")
-                r = enrich_mod.enrich_pending(adapter, db, limit=args.limit)
+                r = enrich_mod.enrich_pending(
+                    adapter, db, limit=args.limit, track_ids=track_ids
+                )
             finally:
                 adapter.close()
             print(
@@ -220,6 +253,17 @@ def _run(args: argparse.Namespace) -> None:
                 + (f", failed {r['failed']}" if r["failed"] else "")
                 + (" — stopped: rate limited, will resume next run" if r["rate_limited"] else "")
             )
+            if args.from_playlist:
+                # New tracks need a track_class row to join the sequencing
+                # pool — re-run classify so `resequence` works right away.
+                if args.rules.exists():
+                    c = classify_mod.classify_all(db, args.rules)
+                    print(f"Classification refreshed: {c['total']} tracks (rules: {args.rules})")
+                else:
+                    print(
+                        f"  ({args.rules} not found — run `mixmaster classify` "
+                        "so the new tracks join the sequencing pool)"
+                    )
         elif args.command == "import-musicae":
             from .enrichment.musicae import import_file
 

@@ -89,3 +89,16 @@ def test_set_track_artists_replaces(db):
 def test_migration_reaches_latest_version(db):
     version = db.conn.execute("PRAGMA user_version").fetchone()[0]
     assert version == LATEST_SCHEMA_VERSION
+
+
+def test_tracks_pending_enrichment_restricted_to_track_ids(db):
+    for tid in ("t1", "t2", "t3"):
+        db.upsert_track(**_track(tid))
+    db.conn.execute(
+        "UPDATE tracks SET enrichment_status = 'enriched' WHERE spotify_id = 't3'"
+    )
+    db.commit()
+    ids = [r["spotify_id"] for r in db.tracks_pending_enrichment(track_ids=["t1", "t3"])]
+    assert ids == ["t1"]  # t2 not requested, t3 requested but not pending
+    assert db.tracks_pending_enrichment(track_ids=[]) == []
+    assert len(db.tracks_pending_enrichment()) == 2  # default: whole backlog

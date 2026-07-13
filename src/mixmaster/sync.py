@@ -12,6 +12,7 @@ only performed with --full.
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
 from typing import Any
 
 from .db import Database
@@ -106,6 +107,60 @@ def sync_liked_tracks(
         db.set_meta(INITIAL_SYNC_DONE, "1")
 
     return {"total": total, "removed": removed, **counts}
+
+
+def ingest_playlist_tracks(
+    client: SpotifyClient, db: Database, playlist_id: str
+) -> dict[str, Any]:
+    """Pull a playlist's tracks into the local library so the enrichment/
+    classification flows can pick them up (enrich --from-playlist).
+
+    Tracks already in the DB are left untouched — overwriting a liked
+    track's added_at with the playlist's would break incremental sync's
+    early-stop comparison, and its enrichment status must survive. New
+    tracks are inserted as is_liked=1 / pending (the same shape a manual
+    insert would have; a later --full sync may flip is_liked=0 if they're
+    not actually liked, which only removes them from the default
+    sequence pool). New artists are stubs — the next sync run backfills
+    their Last.fm tags and MusicBrainz country.
+
+    Returns ids (every catalog track in the playlist, in order) plus
+    added/existing/skipped counts."""
+    ids: list[str] = []
+    seen: set[str] = set()
+    counts = {"added": 0, "existing": 0, "skipped": 0}
+    fallback_added_at = datetime.now(timezone.utc).isoformat()
+    for page in client.iter_playlist_items(playlist_id):
+        for item in page.get("items", []):
+            track = item.get("track") or {}
+            if track.get("is_local") or not track.get("id"):
+                counts["skipped"] += 1  # local files etc. — items outside the Spotify catalog
+                continue
+            track_id = track["id"]
+            if track_id in seen:
+                continue
+            seen.add(track_id)
+            ids.append(track_id)
+            if db.track_exists(track_id):
+                counts["existing"] += 1
+                continue
+            album = track.get("album") or {}
+            db.upsert_track(
+                spotify_id=track_id,
+                name=track["name"],
+                album=album.get("name"),
+                album_id=album.get("id"),
+                isrc=(track.get("external_ids") or {}).get("isrc"),
+                duration_ms=track.get("duration_ms"),
+                added_at=item.get("added_at") or fallback_added_at,
+            )
+            artists = [a for a in track.get("artists") or [] if a.get("id")]
+            for artist in artists:
+                db.upsert_artist_stub(artist["id"], artist["name"])
+            db.set_track_artists(track_id, [a["id"] for a in artists])
+            counts["added"] += 1
+        db.commit()
+    return {"ids": ids, **counts}
 
 
 def sync_artist_tags(lastfm: LastFmClient, db: Database) -> dict[str, Any]:

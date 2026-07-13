@@ -1,7 +1,11 @@
 import pytest
 
 from mixmaster.db import Database
-from mixmaster.sync import sync_artist_tags, sync_liked_tracks
+from mixmaster.sync import (
+    ingest_playlist_tracks,
+    sync_artist_tags,
+    sync_liked_tracks,
+)
 
 
 class FakeClient:
@@ -242,3 +246,80 @@ def test_tag_sync_commits_progress_when_client_raises(db):
         sync_artist_tags(ExplodingLastFm({"First": ["disco"]}), db)
     # the artist processed before the exception should have been committed
     assert [a for a, _ in db.artists_missing_tags()] == ["a2"]
+
+
+# ---- enrich --from-playlist ingestion (issue #1) ----
+
+class FakePlaylistClient:
+    """Fake Spotify client that only mocks iter_playlist_items."""
+
+    def __init__(self, items, page_size=2):
+        self.items = items
+        self.page_size = page_size
+
+    def iter_playlist_items(self, playlist_id):
+        total = len(self.items)
+        for offset in range(0, max(total, 1), self.page_size):
+            chunk = self.items[offset : offset + self.page_size]
+            yield {
+                "items": chunk,
+                "total": total,
+                "offset": offset,
+                "next": "..." if offset + self.page_size < total else None,
+            }
+
+
+def test_ingest_playlist_inserts_new_tracks_as_pending(db):
+    client = FakePlaylistClient([make_item("p1"), make_item("p2"), make_item("p3")])
+    r = ingest_playlist_tracks(client, db, "pl1")
+    assert r["ids"] == ["p1", "p2", "p3"]
+    assert r["added"] == 3
+    assert db.stats()["liked_tracks"] == 3
+    assert db.stats()["enrichment_pending"] == 3
+    assert db.stats()["artists"] == 1  # artist stubs stored for the tag backfill
+
+
+def test_ingest_playlist_leaves_existing_tracks_untouched(db):
+    # A liked track that's already enriched must keep its added_at (the
+    # incremental-sync early-stop comparison) and its enrichment status.
+    liked = FakeClient([make_item("t1", added_at="2026-06-01T00:00:00Z")])
+    sync_liked_tracks(liked, db)
+    db.conn.execute(
+        "UPDATE tracks SET enrichment_status = 'enriched' WHERE spotify_id = 't1'"
+    )
+    db.commit()
+
+    client = FakePlaylistClient(
+        [make_item("t1", added_at="2026-07-13T00:00:00Z"), make_item("p2")]
+    )
+    r = ingest_playlist_tracks(client, db, "pl1")
+    assert r["ids"] == ["t1", "p2"]
+    assert r["existing"] == 1 and r["added"] == 1
+    row = db.conn.execute(
+        "SELECT added_at, enrichment_status FROM tracks WHERE spotify_id = 't1'"
+    ).fetchone()
+    assert row["added_at"] == "2026-06-01T00:00:00Z"
+    assert row["enrichment_status"] == "enriched"
+
+
+def test_ingest_playlist_skips_local_and_dedupes(db):
+    client = FakePlaylistClient([
+        make_item("p1"),
+        make_item("lf1", is_local=True),
+        make_item("p1"),  # same track appearing twice in the playlist
+    ])
+    r = ingest_playlist_tracks(client, db, "pl1")
+    assert r["ids"] == ["p1"]
+    assert r["added"] == 1 and r["skipped"] == 1
+    assert db.stats()["liked_tracks"] == 1
+
+
+def test_ingest_playlist_survives_missing_added_at(db):
+    item = make_item("p1")
+    del item["added_at"]  # very old playlists can omit it
+    r = ingest_playlist_tracks(FakePlaylistClient([item]), db, "pl1")
+    assert r["added"] == 1
+    row = db.conn.execute(
+        "SELECT added_at FROM tracks WHERE spotify_id = 'p1'"
+    ).fetchone()
+    assert row["added_at"]  # NOT NULL column got a fallback timestamp

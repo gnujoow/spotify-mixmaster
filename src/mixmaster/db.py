@@ -282,9 +282,15 @@ class Database:
 
     # ---- enrichment ----
 
-    def tracks_pending_enrichment(self, limit: int | None = None) -> list[dict]:
+    def tracks_pending_enrichment(
+        self,
+        limit: int | None = None,
+        track_ids: list[str] | None = None,
+    ) -> list[dict]:
         """Tracks pending enrichment + primary artist (NULL if none —
-        handled by the caller).
+        handled by the caller). track_ids restricts the queue to those
+        tracks (used by enrich --from-playlist to target a playlist
+        instead of the whole backlog).
 
         Returns retry tracks first (highest attempts first): a track
         queued with a 202 yesterday is likely ready today, and collecting
@@ -294,17 +300,24 @@ class Database:
         attempts ascending would mean every day triggers only new
         analyses until hitting 429, never collecting ready results for
         weeks."""
-        sql = """SELECT t.spotify_id, t.name, t.isrc, t.enrich_attempts,
+        where = "t.is_liked = 1 AND t.enrichment_status = 'pending'"
+        params: list = []
+        if track_ids is not None:
+            if not track_ids:
+                return []
+            where += f" AND t.spotify_id IN ({', '.join('?' for _ in track_ids)})"
+            params = list(track_ids)
+        sql = f"""SELECT t.spotify_id, t.name, t.isrc, t.enrich_attempts,
                         a.name AS artist
                  FROM tracks t
                  LEFT JOIN track_artists ta
                         ON ta.track_id = t.spotify_id AND ta.position = 0
                  LEFT JOIN artists a ON a.spotify_id = ta.artist_id
-                 WHERE t.is_liked = 1 AND t.enrichment_status = 'pending'
+                 WHERE {where}
                  ORDER BY t.enrich_attempts DESC, t.added_at DESC"""
         if limit is not None:
             sql += f" LIMIT {int(limit)}"
-        return [dict(r) for r in self.conn.execute(sql).fetchall()]
+        return [dict(r) for r in self.conn.execute(sql, params).fetchall()]
 
     def store_enrichment(
         self,
