@@ -89,3 +89,26 @@ def test_set_track_artists_replaces(db):
 def test_migration_reaches_latest_version(db):
     version = db.conn.execute("PRAGMA user_version").fetchone()[0]
     assert version == LATEST_SCHEMA_VERSION
+
+
+def test_tracks_for_sequence_includes_unclassified_tracks(db):
+    # Regression (issue #4): a track inserted outside sync (e.g.
+    # playlist-only) that has enrichment but hasn't been through classify
+    # must still be in the sequencing pool — bucket/slots come back NULL.
+    db.upsert_track(**_track("classified"))
+    db.upsert_track(**_track("unclassified"))
+    for tid in ("classified", "unclassified"):
+        db.store_enrichment(
+            tid, "freqblog", {"bpm": 120.0, "camelot": "8A", "energy": 0.7},
+            raw="{}", fetched_at="2026-07-13T00:00:00Z",
+        )
+    db.replace_track_class(
+        [("classified", '["house"]', '["peak"]')], "2026-07-13T00:00:00Z"
+    )
+
+    rows = {r["spotify_id"]: r for r in db.tracks_for_sequence()}
+    assert set(rows) == {"classified", "unclassified"}
+    assert rows["classified"]["genre_bucket"] == '["house"]'
+    assert rows["unclassified"]["genre_bucket"] is None
+    assert rows["unclassified"]["dj_slots"] is None
+    assert rows["unclassified"]["bpm"] == 120.0  # enrichment still joined

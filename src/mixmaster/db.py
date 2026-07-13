@@ -442,7 +442,13 @@ class Database:
         Numeric axes follow the same rule as classify: FreqBlog first,
         with Musicae filling in gaps. key_confidence only exists in the
         FreqBlog raw payload, so raw is passed through as-is (parsed by
-        the caller — cheaper than a migration to add a column)."""
+        the caller — cheaper than a migration to add a column).
+
+        track_class is a LEFT JOIN: a track inserted outside sync (e.g.
+        playlist-only) that hasn't been through classify yet must not
+        drop out of the pool when its enrichment data is already there —
+        genre_bucket/dj_slots come back NULL and build_pool treats them
+        as unclassified."""
         rows = self.conn.execute(
             """SELECT t.spotify_id, t.name, t.duration_ms, t.isrc,
                       a.name AS artist, a.country AS artist_country,
@@ -454,7 +460,7 @@ class Database:
                       m.scores AS musicae_scores, m.genres AS musicae_genres,
                       m.raw AS musicae_raw
                FROM tracks t
-               JOIN track_class tc ON tc.track_id = t.spotify_id
+               LEFT JOIN track_class tc ON tc.track_id = t.spotify_id
                LEFT JOIN enrichment e ON e.track_id = t.spotify_id
                LEFT JOIN musicae m ON m.track_id = t.spotify_id
                LEFT JOIN track_artists ta
