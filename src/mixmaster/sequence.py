@@ -122,14 +122,22 @@ def build_pool(
                 or not _CAMELOT_RE.match(r["camelot"]):
             if require_axes:
                 continue
-        track_slots = json.loads(r["dj_slots"])
+        # NULL bucket/slots = no track_class row yet (a playlist-only track
+        # that hasn't been through classify). Treated as unclassified: it
+        # passes when no slot/bucket filter is active (resequence and the
+        # draft-track pool run with filters off), but an explicit filter
+        # still excludes it — unknown never matches a requested value.
+        track_slots = json.loads(r["dj_slots"]) if r["dj_slots"] else []
         if slots and not set(slots) & set(track_slots):
             continue
         raw_bucket = r["genre_bucket"]
         # Multiple buckets are stored as a JSON array; pre-reclassification
         # rows are still a plain string
-        track_buckets = (json.loads(raw_bucket)
-                         if raw_bucket.startswith("[") else [raw_bucket])
+        if raw_bucket is None:
+            track_buckets = []
+        else:
+            track_buckets = (json.loads(raw_bucket)
+                             if raw_bucket.startswith("[") else [raw_bucket])
         if countries:
             # Prefer the artist's country (MusicBrainz) — the ISRC
             # registration country follows the distribution path (e.g.
@@ -262,7 +270,12 @@ def transition_cost(a: SeqTrack, b: SeqTrack, rules: dict) -> float | None:
 
     aff = rules["bucket_affinity"]
     a_set, b_set = set(a.buckets), set(b.buckets)
-    if a_set & b_set:  # sharing a parent bucket (both house, etc.) is free
+    if not a_set or not b_set:
+        # Unclassified track (no track_class row) — unknown isn't a clash,
+        # so use the mild adjacent penalty instead of the "other" one
+        # (same neutral-when-unknown convention as era/genre distance)
+        bucket_pen = aff["adjacent_penalty"]
+    elif a_set & b_set:  # sharing a parent bucket (both house, etc.) is free
         bucket_pen = 0.0
     elif any(y in aff["groups"].get(x, ()) for x in a_set for y in b_set) \
             or any(x in aff["groups"].get(y, ()) for x in a_set for y in b_set):
@@ -534,7 +547,8 @@ def render_report(
             warn = {"boost": " ⚠boost", "bpm": " ⚠BPM"}.get(x["warn"], "")
             move = (f"{x['camelot']} {x['move']}({x['key_score']:.2f}) "
                     f"Δbpm {x['bpm_pct']:.1f}%{warn}")
-        genres = ",".join(sorted(t.genres)[:2]) or t.buckets[0]
+        genres = (",".join(sorted(t.genres)[:2])
+                  or (t.buckets[0] if t.buckets else "?"))
         mark = "★" if t.id in require_ids else " "  # ★ = draft (required) track
         lines.append(
             f"{mark}{pos:>2}. [{t.camelot:>3} {t.bpm:5.1f} E{t.energy:.2f} "

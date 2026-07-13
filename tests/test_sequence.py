@@ -637,3 +637,50 @@ def test_repo_default_rules_load_and_are_consistent():
     assert rules["constraints"]["max_artist_run"] == 3
     # the folder-substitute prefix — an empty value would scatter generated playlists
     assert rules["set"]["playlist_prefix"]
+
+
+# ---- unclassified tracks (issue #4: no track_class row) ----
+
+def test_build_pool_includes_unclassified_when_no_filters():
+    # A playlist-only track that never went through classify has NULL
+    # bucket/slots — with filters off (resequence, draft pool) it must
+    # still enter the pool as long as its mixing axes are present.
+    rows = [
+        _row("classified"),
+        _row("unclassified", genre_bucket=None, dj_slots=None),
+    ]
+    pool = build_pool(rows, RULES)  # RULES pool defaults: slots=[], buckets=[]
+    assert [t.id for t in pool] == ["classified", "unclassified"]
+    assert pool[1].buckets == []
+    assert pool[1].slots == []
+
+
+def test_build_pool_unclassified_excluded_by_explicit_filters():
+    rows = [_row("unclassified", genre_bucket=None, dj_slots=None)]
+    assert build_pool(rows, RULES, slots=["peak"]) == []
+    assert build_pool(rows, RULES, buckets=["house"]) == []
+
+
+def test_transition_cost_unknown_bucket_gets_adjacent_penalty():
+    a = track("a", buckets=[])
+    b = track("b", camelot="8A", buckets=["house"])
+    base = transition_cost(track("a2", buckets=["house"]),
+                           track("b2", camelot="8A", buckets=["house"]), RULES)
+    unknown = transition_cost(a, b, RULES)
+    aff = RULES["bucket_affinity"]
+    assert unknown == pytest.approx(base + aff["adjacent_penalty"])
+
+
+def test_sequence_and_report_handle_unclassified_tracks():
+    from mixmaster.sequence import render_report
+
+    pool = [
+        track(f"t{i}", camelot="8A", bpm=120 + i, energy=0.7,
+              artist=f"ar{i}", buckets=[], genres=frozenset())
+        for i in range(4)
+    ]
+    seq = sequence_tracks(pool, 4, RULES, RULES["curves"]["flat"],
+                          rng=random.Random(1))
+    assert len(seq) == 4
+    report = render_report(seq, RULES)  # buckets=[] must not crash the report
+    assert "?" in report
