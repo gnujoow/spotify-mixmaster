@@ -89,3 +89,50 @@ def test_set_track_artists_replaces(db):
 def test_migration_reaches_latest_version(db):
     version = db.conn.execute("PRAGMA user_version").fetchone()[0]
     assert version == LATEST_SCHEMA_VERSION
+
+
+def test_store_enrichment_commits_internally(tmp_path):
+    # Regression (issue #3): an external script calling store_enrichment
+    # without an explicit db.conn.commit() must not lose the data — each
+    # row cost a quota'd API request.
+    path = tmp_path / "commit.db"
+    db = Database(path)
+    db.upsert_track(**_track())
+    db.store_enrichment(
+        "t1", "freqblog", {"bpm": 128.0, "camelot": "8A", "energy": 0.8},
+        raw="{}", fetched_at="2026-07-13T00:00:00Z",
+    )
+    db.close()  # no explicit commit — close rolls back any open transaction
+
+    reopened = Database(path)
+    row = reopened.conn.execute(
+        "SELECT bpm FROM enrichment WHERE track_id = 't1'"
+    ).fetchone()
+    assert row is not None and row["bpm"] == 128.0
+    status = reopened.conn.execute(
+        "SELECT enrichment_status FROM tracks WHERE spotify_id = 't1'"
+    ).fetchone()
+    assert status["enrichment_status"] == "enriched"
+    reopened.close()
+
+
+def test_store_enrichment_partial_commits_internally(tmp_path):
+    path = tmp_path / "commit-partial.db"
+    db = Database(path)
+    db.upsert_track(**_track())
+    db.store_enrichment(
+        "t1", "freqblog", {"bpm": 100.0}, raw="{}",
+        fetched_at="2026-07-13T00:00:00Z", finalize=False,
+    )
+    db.close()
+
+    reopened = Database(path)
+    row = reopened.conn.execute(
+        "SELECT bpm FROM enrichment WHERE track_id = 't1'"
+    ).fetchone()
+    assert row is not None and row["bpm"] == 100.0
+    status = reopened.conn.execute(
+        "SELECT enrichment_status FROM tracks WHERE spotify_id = 't1'"
+    ).fetchone()
+    assert status["enrichment_status"] == "pending"  # finalize=False stays pending
+    reopened.close()

@@ -318,7 +318,12 @@ class Database:
     ) -> None:
         """Store enrichment data. If finalize=False, only the data is
         saved and the status stays pending (so it can be refreshed by a
-        later re-fetch once the server-side backfill completes)."""
+        later re-fetch once the server-side backfill completes).
+
+        Commits before returning — every enrichment result costs an API
+        request against a monthly quota, so a caller forgetting to
+        commit must never silently discard it (observed: 146 stored via
+        an external script, 2 survived)."""
         cols = (
             "bpm", "bpm_alt", "key_int", "mode", "key_name", "camelot", "open_key",
             "energy", "danceability", "valence", "loudness_db",
@@ -338,6 +343,7 @@ class Database:
                 "WHERE spotify_id = ?",
                 (track_id,),
             )
+        self.conn.commit()
 
     def bump_enrich_attempt(
         self, track_id: str, max_attempts: int, terminal_status: str = "failed"
