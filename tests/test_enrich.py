@@ -325,3 +325,15 @@ def test_freqblog_status_mapping():
     for code, expected in ((202, "queued"), (404, "not_found"), (429, "rate_limited")):
         adapter = make_adapter(lambda req, c=code: httpx.Response(c, json={}))
         assert adapter.lookup(TRACK).status == expected
+
+
+def test_enrich_pending_restricted_to_track_ids(db):
+    # enrich --from-playlist: only the playlist's tracks are looked up,
+    # the rest of the backlog is left alone.
+    add_track(db, "t1")
+    add_track(db, "t2")
+    adapter = ScriptedAdapter({"t1": OK})
+    result = enrich_pending(adapter, db, track_ids=["t1"])
+    assert adapter.calls == ["t1"]
+    assert result["enriched"] == 1
+    assert db.stats()["enrichment_pending"] == 1  # t2 untouched
