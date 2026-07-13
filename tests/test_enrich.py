@@ -5,7 +5,7 @@ import httpx
 import pytest
 
 from mixmaster.db import LATEST_SCHEMA_VERSION, Database, _SCHEMA_V1
-from mixmaster.enrich import MAX_ATTEMPTS, enrich_pending
+from mixmaster.enrich import MAX_ATTEMPTS, QUEUED_RECHECK_DELAY, enrich_pending
 from mixmaster.enrichment.base import (
     EnrichmentAdapter,
     EnrichmentOutcome,
@@ -19,6 +19,14 @@ def db():
     d = Database(":memory:")
     yield d
     d.close()
+
+
+@pytest.fixture(autouse=True)
+def fake_sleep(monkeypatch):
+    """No test should actually wait out the queued re-check delay."""
+    calls = []
+    monkeypatch.setattr("mixmaster.enrich.time.sleep", calls.append)
+    return calls
 
 
 def add_track(db, spotify_id, name="Song", artist_id="a1", isrc="KRA000000001"):
@@ -35,12 +43,17 @@ class ScriptedAdapter(EnrichmentAdapter):
     name = "scripted"
 
     def __init__(self, outcomes):
+        # a value may be a list of outcomes, consumed one per lookup
+        # (the last one repeats)
         self.outcomes = outcomes
         self.calls = []
 
     def lookup(self, track: TrackToEnrich) -> EnrichmentOutcome:
         self.calls.append(track.spotify_id)
-        return self.outcomes[track.spotify_id]
+        o = self.outcomes[track.spotify_id]
+        if isinstance(o, list):
+            return o.pop(0) if len(o) > 1 else o[0]
+        return o
 
 
 OK = EnrichmentOutcome(
@@ -69,6 +82,82 @@ def test_queued_stays_pending_until_max_attempts(db):
     enrich_pending(adapter, db)  # MAX_ATTEMPTS-th attempt → failed
     assert db.stats()["enrichment_pending"] == 0
     assert db.stats()["enrichment_failed"] == 1
+
+
+QUEUED = EnrichmentOutcome(status="queued")
+
+
+def test_queued_recheck_recovers_within_run(db, fake_sleep):
+    # Issue #2: a 202 means the on-demand analysis is usually ready in
+    # ~15-60s — one in-run re-check should pick it up instead of leaving
+    # the track pending until the next run.
+    add_track(db, "t1")
+    adapter = ScriptedAdapter({"t1": [QUEUED, OK]})
+    result = enrich_pending(adapter, db)
+    assert fake_sleep == [QUEUED_RECHECK_DELAY]
+    assert adapter.calls == ["t1", "t1"]
+    assert result["enriched"] == 1
+    assert result["queued"] == 0
+    assert db.stats()["enriched"] == 1
+    assert db.stats()["enrichment_pending"] == 0
+
+
+def test_queued_recheck_still_queued_costs_one_attempt(db):
+    add_track(db, "t1")
+    result = enrich_pending(ScriptedAdapter({"t1": QUEUED}), db)
+    assert result["queued"] == 1
+    assert db.stats()["enrichment_pending"] == 1
+    attempts = db.conn.execute(
+        "SELECT enrich_attempts FROM tracks WHERE spotify_id='t1'"
+    ).fetchone()[0]
+    assert attempts == 1  # the re-check must not double-count the attempt
+
+
+def test_queued_recheck_partial_stays_pending_without_extra_bump(db):
+    add_track(db, "t1")
+    result = enrich_pending(ScriptedAdapter({"t1": [QUEUED, PARTIAL]}), db)
+    assert result["partial"] == 1
+    assert result["queued"] == 0
+    row = db.conn.execute("SELECT bpm FROM enrichment WHERE track_id='t1'").fetchone()
+    assert row["bpm"] == 100.0  # partial data stored
+    assert db.stats()["enrichment_pending"] == 1  # awaiting backfill re-check
+    attempts = db.conn.execute(
+        "SELECT enrich_attempts FROM tracks WHERE spotify_id='t1'"
+    ).fetchone()[0]
+    assert attempts == 1
+
+
+def test_queued_recheck_skipped_when_rate_limited(db, fake_sleep):
+    add_track(db, "t1", isrc="KRA000000001")
+    add_track(db, "t2", isrc="KRA000000002")
+    # Force a deterministic processing order (added_at DESC)
+    db.conn.execute("UPDATE tracks SET added_at='2026-07-02T00:00:00Z' WHERE spotify_id='t1'")
+    db.commit()
+    adapter = ScriptedAdapter({
+        "t1": QUEUED,
+        "t2": EnrichmentOutcome(status="rate_limited", detail="quota"),
+    })
+    result = enrich_pending(adapter, db)
+    assert result["rate_limited"] is True
+    assert fake_sleep == []  # don't burn quota re-checking after a 429
+    assert adapter.calls == ["t1", "t2"]
+    assert db.stats()["enrichment_pending"] == 2
+
+
+def test_queued_recheck_stops_on_rate_limit(db):
+    add_track(db, "t1", isrc="KRA000000001")
+    add_track(db, "t2", isrc="KRA000000002")
+    db.conn.execute("UPDATE tracks SET added_at='2026-07-02T00:00:00Z' WHERE spotify_id='t1'")
+    db.commit()
+    adapter = ScriptedAdapter({
+        "t1": [QUEUED, EnrichmentOutcome(status="rate_limited", detail="quota")],
+        "t2": QUEUED,
+    })
+    result = enrich_pending(adapter, db)
+    assert result["rate_limited"] is True
+    # t1 hit the rate limit on re-check → t2 is not re-checked this run
+    assert adapter.calls == ["t1", "t2", "t1"]
+    assert db.stats()["enrichment_pending"] == 2
 
 
 def test_not_found_fails_immediately(db):
